@@ -42,11 +42,15 @@ def make_handler(app):
 
     @get("/api/settings")
     def _settings(q, h):
-        return app.store.settings()
+        return app.public_settings()
 
     @get("/api/browse")
     def _browse(q, h):
         return app.browse(q.get("path"))
+
+    @get("/api/movie/search")
+    def _movie_search(q, h):
+        return app.movie_search(q.get("q", ""), q.get("year"))
 
     @get("/api/scan")
     def _scan(q, h):
@@ -121,9 +125,13 @@ def make_handler(app):
         return out
 
     # ---------------- POST ----------------
+    @post("/api/tmdb/clear")
+    def _tmdb_clear(b, h):
+        return app.tmdb_clear()
+
     @post("/api/settings")
     def _save_settings(b, h):
-        return app.store.save_settings(b)
+        return app.save_settings(b)
 
     @post("/api/tv/files")
     def _tv_files(b, h):
@@ -276,9 +284,9 @@ def make_handler(app):
     return Handler
 
 
-def serve(host="127.0.0.1", port=8765, db=None, open_browser=True, lookup=None):
+def serve(host="127.0.0.1", port=8765, db=None, open_browser=True, lookup=None, tmdb_fetch=None):
     store = Store(db)
-    app = App(store, JobQueue(), lookup or episodes.Lookup(cache=store))
+    app = App(store, JobQueue(), lookup or episodes.Lookup(cache=store), tmdb_fetch)
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
     url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '') else host}:{port}/"
     print(f"Reelbench running at {url}  (Ctrl+C to stop)")

@@ -19,6 +19,7 @@ def default_db_path():
 DEFAULT_SETTINGS = {
     "roots": [str(Path.home())],
     "inbox": "",                      # folder holding Movies/ and Shows/ rip folders
+    "tmdb_key": "",                   # TMDB key or read token; never sent back to the browser
     "tv_library": "",
     "movie_library": "",
     "audio_languages": ["eng"],
@@ -35,6 +36,10 @@ class Store:
         self.path = Path(path or default_db_path())
         self._lock = threading.Lock()
         self.db = sqlite3.connect(self.path, check_same_thread=False)
+        try:
+            os.chmod(self.path, 0o600)          # holds the TMDB key
+        except OSError:
+            pass
         self.db.row_factory = sqlite3.Row
         with self._lock:
             self.db.executescript("""
@@ -150,3 +155,11 @@ class Store:
     def put(self, url, data):
         self._q("INSERT OR REPLACE INTO http_cache VALUES (?,?,?)",
                 (url, json.dumps(data), time.time()), commit=True)
+
+    def purge_cache(self, prefix="", max_age_days=None):
+        """Delete cached web data; with max_age_days only the older entries."""
+        sql, args = "DELETE FROM http_cache WHERE url LIKE ? ESCAPE '\\'", [prefix.replace("%", "\\%").replace("_", "\\_") + "%"]
+        if max_age_days is not None:
+            sql += " AND fetched < ?"
+            args.append(time.time() - max_age_days * 86400)
+        self._q(sql, args, commit=True)

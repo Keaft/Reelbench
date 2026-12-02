@@ -802,7 +802,8 @@ function renderMovie() {
       : h("p", { class: "dim" }, "Add the raw MakeMKV rip(s) in disc order. For 'render' start from the untouched rip; for lossless cleanup an already-encoded file is fine."),
     h("div", { class: "row", style: "margin-top:8px" },
       h("span", {}, "Title"), h("input", { type: "text", value: mv.title, class: "grow", onchange: (e) => { mv.title = e.target.value; movieChanged(); } }),
-      h("span", {}, "Year"), h("input", { type: "text", value: mv.year, style: "width:70px", onchange: (e) => { mv.year = e.target.value; movieChanged(); } })));
+      h("span", {}, "Year"), h("input", { type: "text", value: mv.year, style: "width:70px", onchange: (e) => { mv.year = e.target.value; movieChanged(); } }),
+      h("button", { class: "small", onclick: () => guard(tmdbLookup) }, "Look up on TMDB…")));
 
   const cutPanel = h("div", { class: "panel" },
     h("h2", {}, h("span", { class: "step" }, "2"), "Cuts",
@@ -893,6 +894,20 @@ async function addMovieFiles() {
     if (m[2]) state.movie.year = m[2];
   }
   movieChanged(true);
+}
+
+async function tmdbLookup() {
+  const mv = state.movie;
+  const results = await api(`/api/movie/search?${qs({ q: mv.title, year: mv.year || "" })}`);
+  const close = modal(h("div", {},
+    h("h3", {}, results.length ? `TMDB matches for “${mv.title}”` : "No matches on TMDB"),
+    h("div", { class: "browser" }, ...results.map((r) => h("div", { class: "entry", style: "display:flex;gap:10px;align-items:flex-start",
+      onclick: () => { mv.title = r.title; mv.year = r.year; mv.tmdb_id = r.id; close(); movieChanged(true); } },
+      r.poster ? h("img", { src: r.poster, style: "width:46px;border-radius:3px" }) : h("span", { style: "width:46px" }),
+      h("div", {}, h("b", {}, `${r.title} (${r.year || "?"})`),
+        h("div", { class: "dim" }, (r.overview || "").slice(0, 160)))))),
+    h("p", { class: "dim", style: "font-size:11px" }, "Movie data from TMDB. This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB."),
+    h("div", { class: "row" }, h("span", { class: "spacer" }), h("button", { onclick: () => close() }, "Cancel"))));
 }
 
 function moviePayload() {
@@ -1009,6 +1024,8 @@ async function renderSettings() {
       h("span", {}, "After writing an episode"), field("after_success", h("select", {},
         h("option", { value: "keep", selected: s.after_success === "keep" }, "Leave the original title where it is"),
         h("option", { value: "move", selected: s.after_success === "move" }, "Move the original into a _processed folder"))),
+      h("span", {}, "TMDB key or read token"), field("tmdb_key", h("input", { type: "password", autocomplete: "off",
+        placeholder: s.tmdb_key_set ? "saved (leave blank to keep it)" : "paste your own free TMDB key", value: "" })),
       h("span", {}, "SD preset"), field("preset_sd", h("input", { type: "text", value: s.preset_sd })),
       h("span", {}, "HD preset"), field("preset_hd", h("input", { type: "text", value: s.preset_hd })),
       h("span", {}, "Fake widescreen preset"), field("preset_fakewide", h("input", { type: "text", value: s.preset_fakewide }))),
@@ -1019,10 +1036,14 @@ async function renderSettings() {
           roots: list(f.roots.value), tv_library: f.tv_library.value.trim(), movie_library: f.movie_library.value.trim(),
           audio_languages: list(f.audio_languages.value), subtitle_languages: list(f.subtitle_languages.value),
           after_success: f.after_success.value, preset_sd: f.preset_sd.value.trim(), preset_hd: f.preset_hd.value.trim(),
-          preset_fakewide: f.preset_fakewide.value.trim(),
+          preset_fakewide: f.preset_fakewide.value.trim(), tmdb_key: f.tmdb_key.value.trim(),
         });
         toast("Settings saved");
       }) }, "Save settings")),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("span", { class: "dim" }, s.tmdb_key_set ? "TMDB key saved on this computer." : "No TMDB key yet; get a free non-commercial one at themoviedb.org/settings/api."),
+      s.tmdb_key_set ? h("button", { class: "small", onclick: () => guard(async () => { await api("/api/settings", { tmdb_key_clear: true }); toast("TMDB key removed"); renderSettings(); }) }, "Remove key") : null,
+      h("button", { class: "small", onclick: () => guard(async () => { await api("/api/tmdb/clear", {}); toast("TMDB cache cleared"); }) }, "Clear TMDB cache")),
     h("h3", { style: "font-size:13px;margin-top:18px" }, "Tools found"),
     h("div", {}, ...Object.entries(st.tools).map(([k, v]) => h("span", { class: v ? "ok" : "bad", style: "margin-right:14px" }, `${v ? "✔" : "✘"} ${k}`))),
     st.tools.mkvmerge ? null : h("p", { class: "problems" }, "MKVToolNix isn't installed: DVD subtitles and lossless cuts need it.")));

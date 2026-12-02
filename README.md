@@ -19,6 +19,21 @@ that holds your `Movies/` and `Shows/` folders and groups the mess for you:
 
 The folder you scan must be inside one of the folders allowed in Settings.
 
+## TMDB movie lookup
+
+In the Movie tab, **Look up on TMDB** fills in the proper title and year. It uses your own free
+TMDB key: create one at https://www.themoviedb.org/settings/api (choose the non-commercial option),
+then paste the API Read Access Token (or the API Key) into **Settings**. The key is stored only on
+your computer, is never sent back to the browser, and is never part of this repository.
+
+Cached TMDB data expires after 30 days, and Settings has **Remove key** and **Clear TMDB cache**.
+Reelbench is free and open source, which is what TMDB's non-commercial licence covers; please don't
+add ads, paid tiers or donation links around TMDB data without a written agreement from TMDB.
+
+*This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.*
+Place TMDB's official logo (from their brand assets page) at `reelbench/web/static/tmdb-logo.svg`
+and it will show in the footer.
+
 ## Quick start: the web app
 
 ```

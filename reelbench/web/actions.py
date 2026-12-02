@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .. import crop as crop_mod, episodes as ep_mod, joincut, probe, profile as profile_mod
-from .. import render, tracks
+from .. import render, tmdb, tracks
 from ..timecode import fmt
 from ..timeline import Range
 
@@ -17,10 +17,42 @@ class Forbidden(Exception):
 
 
 class App:
-    def __init__(self, store, jobs, lookup):
+    def __init__(self, store, jobs, lookup, tmdb_fetch=None):
         self.store = store
         self.jobs = jobs
         self.lookup = lookup
+        self.tmdb_fetch = tmdb_fetch
+        # TMDB data may be cached for a limited time only
+        store.purge_cache(tmdb.CACHE_PREFIX, tmdb.CACHE_DAYS)
+
+    # ------------------------------------------------------------------
+    # Settings (the TMDB key is write-only: it is never sent back)
+    # ------------------------------------------------------------------
+    def public_settings(self):
+        s = self.store.settings()
+        s["tmdb_key_set"] = bool(s["tmdb_key"])
+        s["tmdb_key"] = ""
+        return s
+
+    def save_settings(self, body):
+        body = dict(body)
+        if body.pop("tmdb_key_clear", False):
+            body["tmdb_key"] = ""
+            self.store.purge_cache(tmdb.CACHE_PREFIX)
+        elif not (body.get("tmdb_key") or "").strip():
+            body.pop("tmdb_key", None)          # blank box = keep the saved key
+        self.store.save_settings(body)
+        return self.public_settings()
+
+    def tmdb_client(self):
+        return tmdb.Client(self.store.settings()["tmdb_key"], cache=self.store, fetch=self.tmdb_fetch)
+
+    def movie_search(self, title, year=None):
+        return self.tmdb_client().search_movie(title, year)
+
+    def tmdb_clear(self):
+        self.store.purge_cache(tmdb.CACHE_PREFIX)
+        return {"ok": True}
 
     # ------------------------------------------------------------------
     # Paths
