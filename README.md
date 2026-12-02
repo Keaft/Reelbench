@@ -6,6 +6,19 @@
 
 Reelbench picks up where Automatic Ripping Machine (ARM) leaves off: joining multi-disc movies, frame-accurate cuts with subtitles and chapters kept aligned, track cleanup, crop and transcode with your HandBrake presets, and TV episode identification and naming.
 
+## Inbox: find what ARM left behind
+
+The **Inbox** tab (or `python3 reelbench.py scan "/path/to/Media Processing"`) reads a folder
+that holds your `Movies/` and `Shows/` folders and groups the mess for you:
+
+- Several folders for one title (a second manual attempt, ARM's `_<timestamp>` copies) become one entry.
+- If you renamed a parent folder (e.g. `Sherlock Holmes (1964)/`), ARM's per-disc folders inside it belong to it.
+- Files are tagged `rip` (`B1_t00.mkv`), `main` (ARM's main feature, or named after the folder), `extra` (inside `extras/`) or `edit` (earlier edits, never offered as sources).
+- Discs are suggested in order (`Disc 1`, `Disc 2`), and same-size files across folders are flagged as possible duplicate rips.
+- Tick the files and press **Send to Movie** or **Send to TV**. Nothing is moved or changed by scanning.
+
+The folder you scan must be inside one of the folders allowed in Settings.
+
 ## Quick start: the web app
 
 ```

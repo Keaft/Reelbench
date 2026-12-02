@@ -48,6 +48,10 @@ def make_handler(app):
     def _browse(q, h):
         return app.browse(q.get("path"))
 
+    @get("/api/scan")
+    def _scan(q, h):
+        return app.scan(q["path"])
+
     @get("/api/probe")
     def _probe(q, h):
         return app.probe(q["path"])

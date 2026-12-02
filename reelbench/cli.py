@@ -19,6 +19,24 @@ def _confirm(question):
 # probe
 # ----------------------------------------------------------------------
 
+def cmd_scan(args):
+    from . import scan
+    groups = scan.scan_root(args.folder)
+    for g in groups:
+        year = f" ({g.year})" if g.year else ""
+        print(f"[{g.kind}] {g.title}{'' if g.title.endswith(')') else year}")
+        for h in g.hints:
+            print(f"    note: {h}")
+        for fo in g.folders:
+            print(f"    {fo.name}/")
+            for f in fo.files:
+                tag = f" {f.disc_tag}" if f.disc_tag else ""
+                print(f"        {f.role:5}{tag:4} {Path(f.path).name}  {f.size / 1e9:.2f} GB"
+                      + (f"   <- {f.note}" if f.note else ""))
+    print(f"\n{len(groups)} titles")
+    return 0
+
+
 def cmd_probe(args):
     for path in args.files:
         info = probe.media_info(path)
@@ -175,6 +193,10 @@ def make_parser():
     sv.add_argument("--no-browser", action="store_true")
     sv.set_defaults(func=lambda a: (__import__("reelbench.web.server", fromlist=["serve"])
                                     .serve(a.host, a.port, open_browser=not a.no_browser), 0)[1])
+
+    sc = sub.add_parser("scan", help="List the movies and shows found in a rip folder tree.")
+    sc.add_argument("folder", help="Folder containing Movies/ and Shows/ (or one of them).")
+    sc.set_defaults(func=cmd_scan)
 
     pr = sub.add_parser("probe", help="Show tracks and chapters of media files.")
     pr.add_argument("files", nargs="+")

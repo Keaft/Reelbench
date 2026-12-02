@@ -28,7 +28,7 @@ class App:
     def allowed_roots(self):
         s = self.store.settings()
         roots = [r for r in s["roots"] if r]
-        roots += [x for x in (s["tv_library"], s["movie_library"]) if x]
+        roots += [x for x in (s["inbox"], s["tv_library"], s["movie_library"]) if x]
         return [Path(r).expanduser().resolve() for r in roots]
 
     def check(self, path):
@@ -87,6 +87,12 @@ class App:
     # ------------------------------------------------------------------
     # TV
     # ------------------------------------------------------------------
+    def scan(self, path):
+        from .. import scan
+        p = self.check(path)
+        self.store.save_settings({"inbox": str(p)})
+        return {"path": str(p), "groups": [g.to_dict() for g in scan.scan_root(p)]}
+
     def tv_files(self, paths):
         out = []
         for p in paths:

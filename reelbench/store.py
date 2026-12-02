@@ -18,6 +18,7 @@ def default_db_path():
 
 DEFAULT_SETTINGS = {
     "roots": [str(Path.home())],
+    "inbox": "",                      # folder holding Movies/ and Shows/ rip folders
     "tv_library": "",
     "movie_library": "",
     "audio_languages": ["eng"],

@@ -1028,12 +1028,95 @@ async function renderSettings() {
     st.tools.mkvmerge ? null : h("p", { class: "problems" }, "MKVToolNix isn't installed: DVD subtitles and lossless cuts need it.")));
 }
 
+
+// ================================================================= inbox (scan rip folders)
+state.inbox = { path: "", groups: null, sel: {} };
+
+function inboxPaths(g) { return (state.inbox.sel[g.title + g.year] || []); }
+
+async function runScan() {
+  const path = $("#inbox-path").value.trim();
+  if (!path) return;
+  toast("Scanning…");
+  const r = await api(`/api/scan?${qs({ path })}`);
+  state.inbox.path = r.path; state.inbox.groups = r.groups; state.inbox.sel = {};
+  // pre-select the suggested candidates
+  for (const g of r.groups) state.inbox.sel[g.title + g.year] = g.kind === "movie" ? [...g.candidates] : [...g.candidates];
+  renderInbox();
+}
+
+async function sendToMovie(g) {
+  const paths = inboxPaths(g);
+  if (!paths.length) return toast("Tick the disc files first.", true);
+  const mv = newMovie();
+  mv.title = g.title.replace(/\s*\(\d{4}.*$/, "").replace(/-/g, " ").trim();
+  if (g.year) mv.year = String(g.year);
+  for (const p of paths) mv.inputs.push(await api(`/api/probe?${qs({ path: p })}`));
+  state.movie = mv;
+  showTab("movie");
+}
+
+async function sendToTv(g) {
+  const paths = inboxPaths(g);
+  if (!paths.length) return toast("Tick the episode files first.", true);
+  toast("Reading files…");
+  const tv = newTv();
+  tv.name = g.title;
+  tv.files = await api("/api/tv/files", { paths });
+  if (tv.files.length) tv.sel = tv.files[0].path;
+  state.tv = tv;
+  showTab("tv");
+}
+
+function renderInbox() {
+  const root = $("#tab-inbox");
+  const ib = state.inbox;
+  const gs = ib.groups;
+  root.replaceChildren(
+    h("div", { class: "panel" },
+      h("h2", {}, "Scan a rip folder"),
+      h("p", { class: "dim" }, "Point this at the folder that holds your Movies and Shows folders. Folders for the same disc set, ARM's timestamp copies, extras and earlier edits are grouped for you; nothing is moved or changed."),
+      h("div", { class: "row" },
+        h("input", { id: "inbox-path", type: "text", style: "flex:1", value: ib.path || state.settings?.inbox || "", placeholder: "/path/to/Media Processing" }),
+        h("button", { class: "small", onclick: () => guard(async () => { const p = await pickFiles({ title: "Choose the rip folder", folders: true, multi: false }); if (p && p[0]) { $("#inbox-path").value = p[0]; } }) }, "Browse…"),
+        h("button", { class: "primary", onclick: () => guard(runScan) }, "Scan"))),
+    gs === null ? null : h("p", { class: "dim" }, `${gs.length} titles found`),
+    ...(gs || []).map((g) => groupCard(g)));
+}
+
+function groupCard(g) {
+  const key = g.title + g.year;
+  const sel = new Set(state.inbox.sel[key] || []);
+  const toggle = (p, on) => { on ? sel.add(p) : sel.delete(p); state.inbox.sel[key] = [...sel]; };
+  const rows = [];
+  for (const fo of g.folders) {
+    rows.push(h("tr", {}, h("td", { colspan: 5, class: "dim mono" }, fo.name + "/")));
+    for (const f of fo.files) {
+      const src = f.role === "rip" || f.role === "main";
+      rows.push(h("tr", { class: src ? "" : "off" },
+        h("td", { class: "narrow" }, h("input", { type: "checkbox", checked: sel.has(f.path), onchange: (e) => toggle(f.path, e.target.checked) })),
+        h("td", { class: "mono" }, base(f.path)),
+        h("td", { class: "narrow" }, f.role + (f.disc_tag ? ` · ${f.disc_tag}` : "")),
+        h("td", { class: "narrow" }, `${(f.size / 1e9).toFixed(2)} GB`),
+        h("td", { class: "dim" }, f.note || "")));
+    }
+  }
+  return h("div", { class: "panel" },
+    h("h2", {}, `${g.title}`, h("span", { class: "badge" }, g.kind),
+      h("span", { class: "spacer" }),
+      h("button", { class: "small", onclick: () => guard(() => sendToMovie(g)) }, "Send to Movie"),
+      h("button", { class: "small", onclick: () => guard(() => sendToTv(g)) }, "Send to TV")),
+    ...g.hints.map((t) => h("p", { class: "dim" }, "• " + t)),
+    h("table", { class: "grid" }, ...rows));
+}
+
 // ================================================================= tabs / boot
 function currentTab() { return $("#tabs button.active")?.dataset.tab; }
 
 function showTab(tab) {
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("hidden", s.id !== `tab-${tab}`));
+  if (tab === "inbox") renderInbox();
   if (tab === "tv") renderTv();
   if (tab === "movie") renderMovie();
   if (tab === "jobs") pollJobs();
@@ -1049,6 +1132,6 @@ window.addEventListener("keydown", (e) => {
 
 (async function boot() {
   state.settings = await api("/api/settings").catch(() => null);
-  showTab((location.hash || "#tv").slice(1));
+  showTab((location.hash || "#inbox").slice(1));
   pollJobs();
 })();
