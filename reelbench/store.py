@@ -19,7 +19,12 @@ def default_db_path():
 DEFAULT_SETTINGS = {
     "roots": [str(Path.home())],
     "inbox": "",                      # folder holding Movies/ and Shows/ rip folders
-    "tmdb_key": "",                   # TMDB key or read token; never sent back to the browser
+    "metadata_source": "auto",        # auto | server | tmdb | omdb
+    "server_type": "jellyfin",        # jellyfin | emby
+    "server_url": "",                 # e.g. http://192.168.1.20:8096
+    "server_key": "",                 # secret: never sent back to the browser
+    "tmdb_key": "",                   # secret: TMDB key or read token
+    "omdb_key": "",                   # secret
     "tv_library": "",
     "movie_library": "",
     "audio_languages": ["eng"],
@@ -37,7 +42,7 @@ class Store:
         self._lock = threading.Lock()
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         try:
-            os.chmod(self.path, 0o600)          # holds the TMDB key
+            os.chmod(self.path, 0o600)          # holds API keys
         except OSError:
             pass
         self.db.row_factory = sqlite3.Row
@@ -50,6 +55,7 @@ class Store:
                 CREATE TABLE IF NOT EXISTS history (
                     id INTEGER PRIMARY KEY, project_id INTEGER, kind TEXT, show_id INTEGER,
                     created REAL, data TEXT, undone INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS manual_shows (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, year TEXT, seasons TEXT);
                 CREATE TABLE IF NOT EXISTS http_cache (url TEXT PRIMARY KEY, data TEXT, fetched REAL);
             """)
             self.db.commit()
@@ -144,6 +150,16 @@ class Store:
                     for eid in item.get("episodes", []):
                         used[eid] = item.get("dest")
         return used
+
+    # ---- shows typed in by hand (no database match)
+    def add_manual_show(self, name, year, seasons):
+        return self._q("INSERT INTO manual_shows (name, year, seasons) VALUES (?,?,?)",
+                       (name, year, json.dumps(seasons)), commit=True)
+
+    def manual_show(self, row_id):
+        r = self._q("SELECT * FROM manual_shows WHERE id=?", (row_id,), one=True)
+        return None if not r else {"id": r["id"], "name": r["name"], "year": r["year"],
+                                   "seasons": json.loads(r["seasons"])}
 
     # ---- web cache (for TVmaze)
     def get(self, url, max_age_days=7):

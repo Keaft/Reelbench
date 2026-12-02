@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .. import crop as crop_mod, episodes as ep_mod, joincut, probe, profile as profile_mod
-from .. import render, tmdb, tracks
+from .. import metadata, render, tmdb, tracks
 from ..timecode import fmt
 from ..timeline import Range
 
@@ -17,42 +17,89 @@ class Forbidden(Exception):
 
 
 class App:
-    def __init__(self, store, jobs, lookup, tmdb_fetch=None):
+    def __init__(self, store, jobs, lookup, tmdb_fetch=None, meta_fetch=None):
         self.store = store
         self.jobs = jobs
         self.lookup = lookup
         self.tmdb_fetch = tmdb_fetch
+        self.meta_fetch = meta_fetch
         # TMDB data may be cached for a limited time only
         store.purge_cache(tmdb.CACHE_PREFIX, tmdb.CACHE_DAYS)
 
     # ------------------------------------------------------------------
-    # Settings (the TMDB key is write-only: it is never sent back)
+    # Settings (API keys are write-only: they are never sent back)
     # ------------------------------------------------------------------
+    SECRETS = ("tmdb_key", "omdb_key", "server_key")
+
     def public_settings(self):
         s = self.store.settings()
-        s["tmdb_key_set"] = bool(s["tmdb_key"])
-        s["tmdb_key"] = ""
+        for k in self.SECRETS:
+            s[k + "_set"] = bool(s[k])
+            s[k] = ""
         return s
 
     def save_settings(self, body):
         body = dict(body)
-        if body.pop("tmdb_key_clear", False):
-            body["tmdb_key"] = ""
-            self.store.purge_cache(tmdb.CACHE_PREFIX)
-        elif not (body.get("tmdb_key") or "").strip():
-            body.pop("tmdb_key", None)          # blank box = keep the saved key
+        for k in self.SECRETS:
+            if body.pop(k + "_clear", False):
+                body[k] = ""
+                if k == "tmdb_key":
+                    self.store.purge_cache(tmdb.CACHE_PREFIX)
+            elif not (body.get(k) or "").strip():
+                body.pop(k, None)               # blank box = keep the saved key
         self.store.save_settings(body)
         return self.public_settings()
 
-    def tmdb_client(self):
-        return tmdb.Client(self.store.settings()["tmdb_key"], cache=self.store, fetch=self.tmdb_fetch)
+    # ------------------------------------------------------------------
+    # Name lookup: your server, TMDB or OMDb; typing a name always works too
+    # ------------------------------------------------------------------
+    def hub(self):
+        return metadata.Hub(self.store.settings(), cache=self.store,
+                            fetch=self.meta_fetch, tmdb_fetch=self.tmdb_fetch)
 
-    def movie_search(self, title, year=None):
-        return self.tmdb_client().search_movie(title, year)
+    def movie_search(self, title, year=None, source=None):
+        return self.hub().search_movie(title, year, source or None)
+
+    def metadata_test(self, source):
+        return self.hub().test(source)
 
     def tmdb_clear(self):
         self.store.purge_cache(tmdb.CACHE_PREFIX)
         return {"ok": True}
+
+    # ------------------------------------------------------------------
+    # Shows typed in by hand: ids are negative and episodes are generated
+    # from "episodes per season", with no titles
+    # ------------------------------------------------------------------
+    def tv_manual(self, name, year, seasons):
+        name = (name or "").strip()
+        seasons = [int(n) for n in seasons if int(n) > 0]
+        if not name:
+            raise ValueError("Type the show's name.")
+        if not seasons or len(seasons) > 60 or max(seasons) > 999:
+            raise ValueError("Give the number of episodes in each season, e.g. 13, 13, 10.")
+        row = self.store.add_manual_show(name, str(year or "").strip(), seasons)
+        return self._manual_show(-row)
+
+    def _manual_show(self, show_id):
+        m = self.store.manual_show(-int(show_id))
+        if not m:
+            raise ValueError("That typed-in show no longer exists.")
+        return {"id": -m["id"], "name": m["name"], "year": m["year"], "runtime": None, "image": None}
+
+    def _manual_episodes(self, show_id):
+        m = self.store.manual_show(-int(show_id))
+        if not m:
+            raise ValueError("That typed-in show no longer exists.")
+        return [{"id": -(m["id"] * 100000 + sn * 1000 + n), "season": sn, "number": n, "name": "",
+                 "runtime": None, "airdate": "", "summary": "", "image": None, "type": "regular"}
+                for sn, count in enumerate(m["seasons"], start=1) for n in range(1, count + 1)]
+
+    def _show(self, show_id):
+        return self._manual_show(show_id) if int(show_id) < 0 else self.lookup.show(show_id)
+
+    def _episodes(self, show_id):
+        return self._manual_episodes(show_id) if int(show_id) < 0 else self.lookup.episodes(show_id)
 
     # ------------------------------------------------------------------
     # Paths
@@ -138,13 +185,13 @@ class App:
         return out
 
     def tv_episodes(self, show_id):
-        show = self.lookup.show(show_id)
-        eps = self.lookup.episodes(show_id)
+        show = self._show(show_id)
+        eps = self._episodes(show_id)
         used = self.store.used_episodes(int(show_id))
         return {"show": show, "episodes": eps, "used": {str(k): v for k, v in used.items()}}
 
     def tv_suggest(self, files, show_id, start_id=None):
-        eps = self.lookup.episodes(show_id)
+        eps = self._episodes(show_id)
         used = self.store.used_episodes(int(show_id))
         files = [{"path": f["path"], "duration": f["duration"]} for f in files]
         return ep_mod.suggest(files, eps, used_ids=set(used), start_id=start_id)
@@ -152,7 +199,7 @@ class App:
     def tv_preview(self, data):
         s = self.store.settings()
         show = data["show"]
-        eps = {e["id"]: e for e in self.lookup.episodes(show["id"])}
+        eps = {e["id"]: e for e in self._episodes(show["id"])}
         assignments = data.get("assignments", {})
         problems = ep_mod.validate(assignments, list(eps.values()))
         used = self.store.used_episodes(int(show["id"]))

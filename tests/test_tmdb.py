@@ -83,7 +83,7 @@ class TmdbTests(unittest.TestCase):
         # blank box keeps the saved key
         app.save_settings({"tmdb_key": ""})
         self.assertTrue(app.public_settings()["tmdb_key_set"])
-        self.assertEqual(app.movie_search("Ten Commandments")[0]["id"], 6844)
+        self.assertEqual(app.movie_search("Ten Commandments")["results"][0]["id"], 6844)
         # removing it also clears cached TMDB data
         s = app.save_settings({"tmdb_key_clear": True})
         self.assertFalse(s["tmdb_key_set"])

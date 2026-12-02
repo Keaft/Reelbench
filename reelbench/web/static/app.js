@@ -548,9 +548,10 @@ function renderTv() {
     h("h2", {}, h("span", { class: "step" }, "2"), "Show",
       tv.show ? h("span", {}, `${tv.show.name} (${tv.show.year || "?"})`) : null),
     h("div", { class: "row" },
-      h("input", { type: "text", id: "show-q", class: "grow", placeholder: "Search TVmaze for the show…", value: tv.show?.name || "",
+      h("input", { type: "text", id: "show-q", class: "grow", placeholder: "Search TVmaze for the show…", value: tv.show?.name || tv.query || "",
         onkeydown: (e) => { if (e.key === "Enter") guard(searchShow); } }),
-      h("button", { onclick: () => guard(searchShow) }, "Search")),
+      h("button", { onclick: () => guard(searchShow) }, "Search"),
+      h("button", { onclick: () => guard(typedShow) }, "Not listed? Type it myself…")),
     h("div", { class: "results", id: "show-results" }));
 
   // ---- viewer + compare
@@ -711,6 +712,26 @@ async function addTvFiles() {
   renderTv(); autosave("tv");
 }
 
+async function typedShow() {
+  const tv = state.tv;
+  const name = h("input", { type: "text", class: "grow", value: $("#show-q")?.value || tv.query || "", placeholder: "Show name" });
+  const year = h("input", { type: "text", style: "width:70px", placeholder: "Year" });
+  const seasons = h("input", { type: "text", class: "grow", value: "13", placeholder: "13, 13, 10" });
+  const close = modal(h("div", {},
+    h("h3", {}, "Type the show yourself"),
+    h("p", { class: "dim" }, "For shows no database knows. Give the number of episodes in each season; you'll then match files to numbers by hand, and names will be Show S01E02.mkv with no episode title."),
+    h("div", { class: "row" }, name, year),
+    h("div", { class: "row", style: "margin-top:8px" }, h("span", {}, "Episodes per season"), seasons),
+    h("div", { class: "row", style: "margin-top:12px" }, h("span", { class: "spacer" }),
+      h("button", { onclick: () => close() }, "Cancel"),
+      h("button", { class: "primary", onclick: () => guard(async () => {
+        const list = seasons.value.split(/[,\s]+/).filter(Boolean).map(Number);
+        if (list.some((n) => !Number.isInteger(n) || n < 1)) return toast("Use whole numbers like 13, 13, 10.", true);
+        const show = await api("/api/tv/manual", { name: name.value, year: year.value, seasons: list });
+        close(); await loadEpisodes(show.id); tv.preview = null; renderTv(); autosave("tv");
+      }) }, "Use this show"))));
+}
+
 async function searchShow() {
   const q = $("#show-q").value.trim();
   if (!q) return;
@@ -803,7 +824,7 @@ function renderMovie() {
     h("div", { class: "row", style: "margin-top:8px" },
       h("span", {}, "Title"), h("input", { type: "text", value: mv.title, class: "grow", onchange: (e) => { mv.title = e.target.value; movieChanged(); } }),
       h("span", {}, "Year"), h("input", { type: "text", value: mv.year, style: "width:70px", onchange: (e) => { mv.year = e.target.value; movieChanged(); } }),
-      h("button", { class: "small", onclick: () => guard(tmdbLookup) }, "Look up on TMDB…")));
+      h("button", { class: "small", onclick: () => guard(tmdbLookup) }, "Look up name…")));
 
   const cutPanel = h("div", { class: "panel" },
     h("h2", {}, h("span", { class: "step" }, "2"), "Cuts",
@@ -896,18 +917,59 @@ async function addMovieFiles() {
   movieChanged(true);
 }
 
+// Ask the server / TMDB / OMDb for a movie name, or let the user simply type one.
+// Resolves {title, year, tmdb_id} or null.
+function lookupName(title0 = "", year0 = "", { what = "movie" } = {}) {
+  return new Promise((resolve) => {
+    const body = h("div", { class: "browser" });
+    const note = h("p", { class: "dim" });
+    const q = h("input", { type: "text", class: "grow", value: title0, placeholder: "Type the title" });
+    const y = h("input", { type: "text", style: "width:70px", value: year0, placeholder: "Year" });
+    const src = h("select", { class: what === "show" ? "hidden" : "" }, h("option", { value: "" }, "Auto"));
+    const finish = (v) => { close(); resolve(v); };
+    const close = modal(h("div", {},
+      h("h3", {}, `Name this ${what}`),
+      h("div", { class: "row" }, q, y, src, h("button", { class: "primary", onclick: () => guard(search) }, "Search")),
+      note, body,
+      h("p", { class: "dim", style: "font-size:11px" }, "Lookup is optional: the name can always be typed. Movie data may come from TMDB. This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB."),
+      h("div", { class: "row" },
+        h("button", { onclick: () => finish({ title: q.value.trim(), year: y.value.trim() }) }, "Use what I typed"),
+        h("span", { class: "spacer" }), h("button", { onclick: () => finish(null) }, "Cancel"))));
+    q.addEventListener("keydown", (e) => { if (e.key === "Enter") guard(search); });
+    const names = { server: "My server", tmdb: "TMDB", omdb: "OMDb" };
+
+    async function search() {
+      body.replaceChildren(); note.textContent = "Searching…";
+      let r;
+      if (what === "show") {   // shows come from TVmaze: no key needed
+        try {
+          const res = await api(`/api/tv/search?${qs({ q: q.value })}`);
+          note.textContent = res.length ? "Matches from TVmaze:" : "No matches on TVmaze. Try fewer words, or use what you typed.";
+          body.replaceChildren(...res.slice(0, 8).map((s) => h("div", { class: "entry", onclick: () => finish({ title: s.name, year: s.year || "" }) },
+            h("b", {}, `${s.name} (${s.year || "?"})`), h("span", { class: "dim" }, s.network ? `  ${s.network}` : ""))));
+        } catch (e) { note.textContent = `${e.message} You can still use what you typed.`; }
+        return;
+      }
+      try { r = await api(`/api/movie/search?${qs({ q: q.value, year: y.value, source: src.value })}`); }
+      catch (e) { note.textContent = `${e.message} You can still use what you typed.`; return; }
+      const have = new Set([...src.options].map((o) => o.value));
+      for (const s of r.available) if (!have.has(s)) src.append(h("option", { value: s }, names[s]));
+      note.textContent = r.results.length ? `Matches from ${names[r.source]}:` : `No matches from ${names[r.source]}. Try fewer words, or use what you typed.`;
+      body.replaceChildren(...r.results.map((m) => h("div", { class: "entry", style: "display:flex;gap:10px;align-items:flex-start",
+        onclick: () => finish({ title: m.title, year: m.year, tmdb_id: m.tmdb_id || null }) },
+        m.poster ? h("img", { src: m.poster, style: "width:46px;border-radius:3px" }) : h("span", { style: "width:46px" }),
+        h("div", {}, h("b", {}, `${m.title} (${m.year || "?"})`), h("div", { class: "dim" }, (m.overview || "").slice(0, 160))))));
+    }
+    if (title0) guard(search); else q.focus();
+  });
+}
+
 async function tmdbLookup() {
   const mv = state.movie;
-  const results = await api(`/api/movie/search?${qs({ q: mv.title, year: mv.year || "" })}`);
-  const close = modal(h("div", {},
-    h("h3", {}, results.length ? `TMDB matches for “${mv.title}”` : "No matches on TMDB"),
-    h("div", { class: "browser" }, ...results.map((r) => h("div", { class: "entry", style: "display:flex;gap:10px;align-items:flex-start",
-      onclick: () => { mv.title = r.title; mv.year = r.year; mv.tmdb_id = r.id; close(); movieChanged(true); } },
-      r.poster ? h("img", { src: r.poster, style: "width:46px;border-radius:3px" }) : h("span", { style: "width:46px" }),
-      h("div", {}, h("b", {}, `${r.title} (${r.year || "?"})`),
-        h("div", { class: "dim" }, (r.overview || "").slice(0, 160)))))),
-    h("p", { class: "dim", style: "font-size:11px" }, "Movie data from TMDB. This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB."),
-    h("div", { class: "row" }, h("span", { class: "spacer" }), h("button", { onclick: () => close() }, "Cancel"))));
+  const r = await lookupName(mv.title, mv.year);
+  if (!r) return;
+  mv.title = r.title; mv.year = r.year; mv.tmdb_id = r.tmdb_id || null;
+  movieChanged(true);
 }
 
 function moviePayload() {
@@ -1008,6 +1070,46 @@ function renderJobs(jobs) {
 }
 
 // ================================================================= SETTINGS
+function metadataPanel(s) {
+  const f = {};
+  const secret = (key, label) => {
+    f[key] = h("input", { type: "password", autocomplete: "off", value: "",
+      placeholder: s[key + "_set"] ? "saved (leave blank to keep it)" : label });
+    return h("div", { class: "row", style: "flex:1" }, f[key],
+      s[key + "_set"] ? h("button", { class: "small", onclick: () => guard(async () => { await api("/api/settings", { [key + "_clear"]: true }); toast("Removed"); renderSettings(); }) }, "Remove") : null);
+  };
+  const save = async () => {
+    const body = { metadata_source: f.src.value, server_type: f.type.value, server_url: f.url.value.trim() };
+    for (const k of ["server_key", "tmdb_key", "omdb_key"]) body[k] = f[k].querySelector("input").value.trim();
+    state.settings = await api("/api/settings", body);
+  };
+  const test = (source) => guard(async () => { await save(); const r = await api("/api/metadata/test", { source }); toast(r.message); });
+  f.src = h("select", {}, ...[["auto", "Automatic: my server, then TMDB, then OMDb"], ["server", "My server"], ["tmdb", "TMDB"], ["omdb", "OMDb"]]
+    .map(([v, t]) => h("option", { value: v, selected: s.metadata_source === v }, t)));
+  f.type = h("select", {}, h("option", { value: "jellyfin", selected: s.server_type === "jellyfin" }, "Jellyfin"),
+    h("option", { value: "emby", selected: s.server_type === "emby" }, "Emby"));
+  f.url = h("input", { type: "text", value: s.server_url, placeholder: "http://192.168.1.20:8096" });
+  f.server_key = secret("server_key", "Dashboard → API Keys → new key");
+  f.tmdb_key = secret("tmdb_key", "optional: your own TMDB key or read token");
+  f.omdb_key = secret("omdb_key", "optional: your own OMDb key");
+  return h("div", { style: "margin-top:18px" },
+    h("h3", { style: "font-size:13px" }, "Name lookup"),
+    h("p", { class: "dim" }, "Reelbench can find proper movie names by asking your own media server (no extra key), or with a free TMDB or OMDb key of your own. All of it is optional: names can always be typed. Keys stay on this computer and are never sent back to the browser."),
+    h("div", { class: "form-grid" },
+      h("span", {}, "Use"), f.src,
+      h("span", {}, "My media server"), h("div", { class: "row" }, f.type, f.url),
+      h("span", {}, "Server API key"), f.server_key,
+      h("span", {}, "TMDB key"), f.tmdb_key,
+      h("span", {}, "OMDb key"), f.omdb_key),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "small", onclick: () => guard(async () => { await save(); toast("Saved"); renderSettings(); }) }, "Save lookup settings"),
+      h("button", { class: "small", onclick: () => test("server") }, "Test server"),
+      h("button", { class: "small", onclick: () => test("tmdb") }, "Test TMDB"),
+      h("button", { class: "small", onclick: () => test("omdb") }, "Test OMDb"),
+      h("button", { class: "small", onclick: () => guard(async () => { await api("/api/tmdb/clear", {}); toast("TMDB cache cleared"); }) }, "Clear TMDB cache")),
+    h("p", { class: "dim", style: "font-size:12px" }, "Plex has no name-lookup API, so with Plex use a TMDB/OMDb key or type names yourself; the naming Plex expects is the same."));
+}
+
 async function renderSettings() {
   const s = await api("/api/settings");
   const st = await api("/api/status");
@@ -1024,8 +1126,6 @@ async function renderSettings() {
       h("span", {}, "After writing an episode"), field("after_success", h("select", {},
         h("option", { value: "keep", selected: s.after_success === "keep" }, "Leave the original title where it is"),
         h("option", { value: "move", selected: s.after_success === "move" }, "Move the original into a _processed folder"))),
-      h("span", {}, "TMDB key or read token"), field("tmdb_key", h("input", { type: "password", autocomplete: "off",
-        placeholder: s.tmdb_key_set ? "saved (leave blank to keep it)" : "paste your own free TMDB key", value: "" })),
       h("span", {}, "SD preset"), field("preset_sd", h("input", { type: "text", value: s.preset_sd })),
       h("span", {}, "HD preset"), field("preset_hd", h("input", { type: "text", value: s.preset_hd })),
       h("span", {}, "Fake widescreen preset"), field("preset_fakewide", h("input", { type: "text", value: s.preset_fakewide }))),
@@ -1036,14 +1136,11 @@ async function renderSettings() {
           roots: list(f.roots.value), tv_library: f.tv_library.value.trim(), movie_library: f.movie_library.value.trim(),
           audio_languages: list(f.audio_languages.value), subtitle_languages: list(f.subtitle_languages.value),
           after_success: f.after_success.value, preset_sd: f.preset_sd.value.trim(), preset_hd: f.preset_hd.value.trim(),
-          preset_fakewide: f.preset_fakewide.value.trim(), tmdb_key: f.tmdb_key.value.trim(),
+          preset_fakewide: f.preset_fakewide.value.trim(),
         });
         toast("Settings saved");
       }) }, "Save settings")),
-    h("div", { class: "row", style: "margin-top:8px" },
-      h("span", { class: "dim" }, s.tmdb_key_set ? "TMDB key saved on this computer." : "No TMDB key yet; get a free non-commercial one at themoviedb.org/settings/api."),
-      s.tmdb_key_set ? h("button", { class: "small", onclick: () => guard(async () => { await api("/api/settings", { tmdb_key_clear: true }); toast("TMDB key removed"); renderSettings(); }) }, "Remove key") : null,
-      h("button", { class: "small", onclick: () => guard(async () => { await api("/api/tmdb/clear", {}); toast("TMDB cache cleared"); }) }, "Clear TMDB cache")),
+    metadataPanel(s),
     h("h3", { style: "font-size:13px;margin-top:18px" }, "Tools found"),
     h("div", {}, ...Object.entries(st.tools).map(([k, v]) => h("span", { class: v ? "ok" : "bad", style: "margin-right:14px" }, `${v ? "✔" : "✘"} ${k}`))),
     st.tools.mkvmerge ? null : h("p", { class: "problems" }, "MKVToolNix isn't installed: DVD subtitles and lossless cuts need it.")));
@@ -1051,7 +1148,9 @@ async function renderSettings() {
 
 
 // ================================================================= inbox (scan rip folders)
-state.inbox = { path: "", groups: null, sel: {} };
+state.inbox = { path: "", groups: null, sel: {}, names: {} };
+const bareTitle = (t) => t.replace(/\s*\(.*$/, "").trim();
+function inboxName(g) { return state.inbox.names[g.title + g.year] ||= { title: bareTitle(g.title), year: g.year ? String(g.year) : "" }; }
 
 function inboxPaths(g) { return (state.inbox.sel[g.title + g.year] || []); }
 
@@ -1060,7 +1159,7 @@ async function runScan() {
   if (!path) return;
   toast("Scanning…");
   const r = await api(`/api/scan?${qs({ path })}`);
-  state.inbox.path = r.path; state.inbox.groups = r.groups; state.inbox.sel = {};
+  state.inbox.path = r.path; state.inbox.groups = r.groups; state.inbox.sel = {}; state.inbox.names = {};
   // pre-select the suggested candidates
   for (const g of r.groups) state.inbox.sel[g.title + g.year] = g.kind === "movie" ? [...g.candidates] : [...g.candidates];
   renderInbox();
@@ -1070,8 +1169,9 @@ async function sendToMovie(g) {
   const paths = inboxPaths(g);
   if (!paths.length) return toast("Tick the disc files first.", true);
   const mv = newMovie();
-  mv.title = g.title.replace(/\s*\(\d{4}.*$/, "").replace(/-/g, " ").trim();
-  if (g.year) mv.year = String(g.year);
+  const nm = inboxName(g);
+  mv.title = nm.title;
+  mv.year = nm.year;
   for (const p of paths) mv.inputs.push(await api(`/api/probe?${qs({ path: p })}`));
   state.movie = mv;
   showTab("movie");
@@ -1082,7 +1182,8 @@ async function sendToTv(g) {
   if (!paths.length) return toast("Tick the episode files first.", true);
   toast("Reading files…");
   const tv = newTv();
-  tv.name = g.title;
+  tv.name = inboxName(g).title;
+  tv.query = tv.name;
   tv.files = await api("/api/tv/files", { paths });
   if (tv.files.length) tv.sel = tv.files[0].path;
   state.tv = tv;
@@ -1122,11 +1223,21 @@ function groupCard(g) {
         h("td", { class: "dim" }, f.note || "")));
     }
   }
+  const nm = inboxName(g);
+  const nameRow = h("div", { class: "row", style: "margin-bottom:8px" },
+    h("span", { class: "dim" }, "Name"),
+    h("input", { type: "text", class: "grow", value: nm.title, onchange: (e) => { nm.title = e.target.value.trim(); } }),
+    h("input", { type: "text", style: "width:70px", value: nm.year, placeholder: "Year", onchange: (e) => { nm.year = e.target.value.trim(); } }),
+    h("button", { class: "small", onclick: () => guard(async () => {
+      const r = await lookupName(nm.title, nm.year, { what: g.kind === "show" ? "show" : "movie" });
+      if (r) { nm.title = r.title; nm.year = r.year; renderInbox(); }
+    }) }, "Look up…"));
   return h("div", { class: "panel" },
     h("h2", {}, `${g.title}`, h("span", { class: "badge" }, g.kind),
       h("span", { class: "spacer" }),
       h("button", { class: "small", onclick: () => guard(() => sendToMovie(g)) }, "Send to Movie"),
       h("button", { class: "small", onclick: () => guard(() => sendToTv(g)) }, "Send to TV")),
+    nameRow,
     ...g.hints.map((t) => h("p", { class: "dim" }, "• " + t)),
     h("table", { class: "grid" }, ...rows));
 }

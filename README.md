@@ -19,16 +19,31 @@ that holds your `Movies/` and `Shows/` folders and groups the mess for you:
 
 The folder you scan must be inside one of the folders allowed in Settings.
 
-## TMDB movie lookup
+## Naming: lookup is optional, typing always works
 
-In the Movie tab, **Look up on TMDB** fills in the proper title and year. It uses your own free
-TMDB key: create one at https://www.themoviedb.org/settings/api (choose the non-commercial option),
-then paste the API Read Access Token (or the API Key) into **Settings**. The key is stored only on
-your computer, is never sent back to the browser, and is never part of this repository.
+Folders from ARM are sometimes badly named, so every place that needs a name lets you **type it**,
+and offers a lookup to help. Lookup sources, set up in **Settings → Name lookup**:
 
-Cached TMDB data expires after 30 days, and Settings has **Remove key** and **Clear TMDB cache**.
-Reelbench is free and open source, which is what TMDB's non-commercial licence covers; please don't
-add ads, paid tiers or donation links around TMDB data without a written agreement from TMDB.
+| Source | Needs | Notes |
+|---|---|---|
+| **Your media server** (Jellyfin or Emby) | server address + an API key from its dashboard | Recommended. Uses your server's own "Identify" search, so no extra account. Plex has no such API. |
+| **TMDB** | your own free key | See the terms notes below. |
+| **OMDb** | your own free key | Same idea as ARM's OMDb setup. |
+
+*Automatic* mode uses the first one you've set up. With none set up you can still type names:
+the Movie tab's **Look up name…** has a **Use what I typed** button, the Inbox cards have an
+editable name, and for TV shows **Not listed? Type it myself…** lets you give the show name and
+episodes per season (files then become `Show S01E02.mkv`). TV shows otherwise use TVmaze, which needs no key.
+
+Keys stay on your computer (the settings database is owner-only), are never sent back to the
+browser, and are never part of this repository.
+
+### TMDB terms (when you use your own key)
+
+Choose the non-commercial option when you request the key. Reelbench is free and open source, which
+is what that licence covers; please don't add ads, paid tiers or donation links around TMDB data
+without a written agreement from TMDB. Cached TMDB data expires after 30 days (Settings has
+**Clear TMDB cache**). Requests identify themselves as `Reelbench/<version>`.
 
 *This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.*
 Place TMDB's official logo (from their brand assets page) at `reelbench/web/static/tmdb-logo.svg`
