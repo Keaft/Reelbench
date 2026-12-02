@@ -1,0 +1,7 @@
+{
+  "inputs": ["disc1.mkv", "disc2.mkv"],
+  "avidemux": "project.py",
+  "output": "Test Movie (1999).mkv",
+  "tracks": {"languages": ["eng"], "drop_commentary": true},
+  "chapters": {"min_gap": 1.0, "renumber": "auto"}
+}

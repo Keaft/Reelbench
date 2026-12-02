@@ -1,0 +1,12 @@
+{
+  "inputs": ["Movie Disc 1/title_t00.mkv", "Movie Disc 2/title_t00.mkv"],
+  "output": "Movie (1999)/Movie (1999).mkv",
+  "remove": [
+    "d1@1:48:10-1:52:31",
+    "d2@0:00:00-0:01:05",
+    "2:31:40.5-2:33:02"
+  ],
+  "tracks": {"languages": ["eng"], "drop_commentary": true, "drop": []},
+  "chapters": {"min_gap": 1.0, "renumber": "auto", "language": "eng"},
+  "snap_to_keyframes": true
+}

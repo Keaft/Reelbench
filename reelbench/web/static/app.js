@@ -1,0 +1,1054 @@
+/* Reelbench web UI - plain JS, no build step. */
+"use strict";
+
+// ---------------------------------------------------------------- helpers
+const $ = (sel, root = document) => root.querySelector(sel);
+
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "style") el.style.cssText = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "checked" || k === "value" || k === "disabled" || k === "selected") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  };
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `${r.status} ${r.statusText}`);
+  return data;
+}
+
+function toast(msg, isErr = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = "toast" + (isErr ? " err" : "");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.add("hidden"), isErr ? 7000 : 3000);
+}
+
+async function guard(fn) {
+  try { return await fn(); } catch (e) { toast(e.message, true); console.error(e); }
+}
+
+function fmt(t, ms = true) {
+  if (t === null || t === undefined || isNaN(t)) return "--:--";
+  const neg = t < 0; t = Math.abs(t);
+  const h_ = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+  const ss = ms ? s.toFixed(3).padStart(6, "0") : String(Math.floor(s)).padStart(2, "0");
+  return (neg ? "-" : "") + `${h_}:${String(m).padStart(2, "0")}:${ss}`;
+}
+
+function parseTime(text) {
+  const parts = String(text).trim().split(":").map(Number);
+  if (parts.some(isNaN)) return null;
+  return parts.reduce((acc, p) => acc * 60 + p, 0);
+}
+
+const mins = (s) => `${Math.round(s / 60)} min`;
+const base = (p) => p.split(/[\\/]/).pop();
+const qs = (o) => new URLSearchParams(o).toString();
+const epCode = (e) => `S${String(e.season).padStart(2, "0")}E${String(e.number).padStart(2, "0")}`;
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+function modal(content) {
+  const m = $("#modal"), box = $(".modal-box", m);
+  box.replaceChildren(content);
+  m.classList.remove("hidden");
+  const close = () => m.classList.add("hidden");
+  m.onclick = (e) => { if (e.target === m) close(); };
+  return close;
+}
+
+// ---------------------------------------------------------------- file picker
+function pickFiles({ title = "Choose files", folders = true, multi = true } = {}) {
+  return new Promise((resolve) => {
+    const chosen = new Set();
+    const body = h("div", { class: "browser" });
+    const pathLine = h("div", { class: "mono dim" });
+    const close = modal(h("div", {},
+      h("h3", {}, title), pathLine, body,
+      h("div", { class: "row", style: "margin-top:10px" },
+        h("span", { class: "dim", id: "pick-count" }, ""),
+        h("span", { class: "spacer" }),
+        h("button", { onclick: () => { close(); resolve(null); } }, "Cancel"),
+        folders ? h("button", { id: "pick-folder", onclick: () => { close(); resolve([state.browsePath]); } },
+          "Use this whole folder") : null,
+        h("button", { class: "primary", onclick: () => { close(); resolve([...chosen]); } }, "Add selected"))));
+
+    async function load(path) {
+      const d = await api("/api/browse?" + qs(path ? { path } : {}));
+      state.browsePath = d.path;
+      pathLine.textContent = d.path || "Allowed folders (change in Settings)";
+      const fb = $("#pick-folder");
+      if (fb) fb.disabled = !d.path;
+      body.replaceChildren(
+        d.parent !== null && d.path ? h("div", { class: "entry", onclick: () => load(d.parent) }, "⬆ ..") : null,
+        ...d.dirs.map((x) => h("div", { class: "entry", onclick: () => load(x.path) }, "📁 ", x.name)),
+        ...d.files.map((f) => h("label", { class: "entry" },
+          h("input", {
+            type: "checkbox", checked: chosen.has(f.path), onchange: (e) => {
+              if (!multi) chosen.clear();
+              e.target.checked ? chosen.add(f.path) : chosen.delete(f.path);
+              $("#pick-count").textContent = `${chosen.size} selected`;
+            },
+          }),
+          "🎞 ", f.name, h("span", { class: "dim" }, `  ${(f.size / 1e9).toFixed(2)} GB`))));
+    }
+    guard(() => load(state.lastBrowse || null));
+  });
+}
+
+// ---------------------------------------------------------------- scrubber
+class Scrubber {
+  /** sources: [{path, duration}] joined end to end. */
+  constructor(sources, opts = {}) {
+    this.sources = sources;
+    this.opts = opts;
+    this.offsets = [];
+    let acc = 0;
+    for (const s of sources) { this.offsets.push(acc); acc += s.duration; }
+    this.total = acc;
+    this.t = opts.start ?? Math.min(60, this.total / 10);
+    this.token = 0;
+    this.frameCache = new Map();
+    this.el = this.build();
+    this.renderStrip();
+    this.seek(this.t);
+  }
+
+  locate(t) {
+    for (let i = this.sources.length - 1; i >= 0; i--) {
+      if (t >= this.offsets[i] - 1e-6) return { i, local: Math.max(0, t - this.offsets[i]) };
+    }
+    return { i: 0, local: 0 };
+  }
+
+  build() {
+    this.img = h("img", { alt: "" });
+    this.busy = h("div", { class: "busy" });
+    this.video = h("video", { class: "hidden", controls: true });
+    this.video.addEventListener("ended", () => this.video.classList.add("hidden"));
+    this.timeEl = h("span", { class: "time mono" });
+    this.whereEl = h("span", { class: "dim" });
+    this.strip = h("div", { class: "strip" });
+    this.overlay = h("div");
+    this.head = h("div", { class: "head" });
+    this.timeline = h("div", { class: "timeline" }, this.strip, this.overlay, this.head);
+    this.timeBox = h("input", {
+      type: "text", class: "timebox mono", title: "Type a time and press Enter",
+      onkeydown: (e) => { if (e.key === "Enter") { const v = parseTime(e.target.value); if (v !== null) this.seek(v); } },
+    });
+
+    let dragging = false;
+    const posToT = (e) => {
+      const r = this.timeline.getBoundingClientRect();
+      return Math.min(Math.max(0, (e.clientX - r.left) / r.width), 1) * this.total;
+    };
+    this.timeline.addEventListener("pointerdown", (e) => {
+      dragging = true; this.timeline.setPointerCapture(e.pointerId); this.seek(posToT(e), true);
+    });
+    this.timeline.addEventListener("pointermove", (e) => { if (dragging) this.seek(posToT(e), true); });
+    this.timeline.addEventListener("pointerup", (e) => { dragging = false; this.seek(posToT(e)); });
+
+    const btn = (label, fn, title) => h("button", { class: "small", title, onclick: fn }, label);
+    const extra = this.opts.markButtons ? [
+      h("span", { class: "spacer" }),
+      h("button", { class: "small", title: "First frame to remove  [I]", onclick: () => this.mark("in") }, "✂ Cut from here"),
+      h("button", { class: "small", title: "First frame to keep again  [O]", onclick: () => this.mark("out") }, "Resume here ▶"),
+    ] : [];
+    this.root = h("div", { class: "scrubber", tabindex: "0" },
+      h("div", { class: "scrub-view" }, this.img, this.video, this.busy),
+      h("div", { class: "scrub-info" }, this.timeEl, this.whereEl),
+      this.timeline,
+      h("div", { class: "controls" },
+        btn("−10s", () => this.seek(this.t - 10), "Up arrow"),
+        btn("−1s", () => this.seek(this.t - 1), "Shift+Left"),
+        btn("◀ frame", () => this.step(-1), "Left arrow"),
+        btn("frame ▶", () => this.step(1), "Right arrow"),
+        btn("+1s", () => this.seek(this.t + 1), "Shift+Right"),
+        btn("+10s", () => this.seek(this.t + 10), "Down arrow"),
+        this.timeBox,
+        btn("🔊 Play 8s", () => this.play(), "Space - play a short preview with sound"),
+        ...extra),
+      h("div", { class: "kbd" }, "Keys: ←/→ frame · Shift+←/→ 1s · ↑/↓ 10s · Space preview",
+        this.opts.markButtons ? " · I cut from here · O resume here" : ""));
+    this.root.addEventListener("keydown", (e) => this.onKey(e));
+    this.root.addEventListener("click", (e) => {
+      if (!["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) this.root.focus({ preventScroll: true });
+    });
+    new ResizeObserver(() => this.renderStrip()).observe(this.timeline);
+    return this.root;
+  }
+
+  onKey(e) {
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+    const k = e.key;
+    if (k === "ArrowLeft") { e.shiftKey ? this.seek(this.t - 1) : this.step(-1); }
+    else if (k === "ArrowRight") { e.shiftKey ? this.seek(this.t + 1) : this.step(1); }
+    else if (k === "ArrowUp") this.seek(this.t - 10);
+    else if (k === "ArrowDown") this.seek(this.t + 10);
+    else if (k === " ") this.play();
+    else if ((k === "i" || k === "I") && this.opts.markButtons) this.mark("in");
+    else if ((k === "o" || k === "O") && this.opts.markButtons) this.mark("out");
+    else return;
+    e.preventDefault();
+  }
+
+  renderStrip() {
+    const w = this.timeline.clientWidth || 800;
+    const n = Math.max(6, Math.floor(w / 100));
+    if (this._stripN === n) return;
+    this._stripN = n;
+    this.strip.replaceChildren(...Array.from({ length: n }, (_, k) => {
+      const { i, local } = this.locate((k + 0.5) / n * this.total);
+      return h("div", { style: `background-image:url('/api/thumb?${qs({ path: this.sources[i].path, t: local.toFixed(1) })}')` });
+    }));
+    this.renderOverlay();
+  }
+
+  renderOverlay() {
+    const pct = (t) => `${(t / this.total * 100).toFixed(4)}%`;
+    const parts = [];
+    for (let i = 1; i < this.sources.length; i++) {
+      parts.push(h("div", { class: "disc", style: `left:${pct(this.offsets[i])}`, title: `Disc ${i + 1} starts` }));
+    }
+    for (const c of this.opts.chapters?.() || []) {
+      parts.push(h("div", { class: "chap", style: `left:${pct(c.time)}`, title: `${c.title} ${fmt(c.time)}` }));
+    }
+    for (const c of this.opts.cuts?.() || []) {
+      parts.push(h("div", { class: "cut", style: `left:${pct(c.start)};width:${pct(c.end - c.start)}`, title: `Cut ${fmt(c.start)} - ${fmt(c.end)}` }));
+    }
+    if (this.pendingIn !== undefined) {
+      parts.push(h("div", { class: "pending", style: `left:${pct(this.pendingIn)};width:${pct(Math.max(0, this.t - this.pendingIn))}` }));
+    }
+    this.overlay.replaceChildren(...parts);
+    this.head.style.left = pct(this.t);
+  }
+
+  async seek(t, fast = false) {
+    this.t = Math.min(Math.max(0, t), Math.max(0, this.total - 0.001));
+    this.exact = null;
+    this.updateInfo();
+    this.renderOverlay();
+    const { i, local } = this.locate(this.t);
+    const my = ++this.token;
+    if (fast) {
+      this.img.src = `/api/thumb?${qs({ path: this.sources[i].path, t: local.toFixed(1), w: 640 })}`;
+      clearTimeout(this._deb);
+      this._deb = setTimeout(() => { if (my === this.token) this.loadExact(my); }, 220);
+    } else {
+      this.loadExact(my);
+    }
+  }
+
+  loadExact(my) {
+    const { i, local } = this.locate(this.t);
+    this.busy.textContent = "decoding…";
+    const url = `/api/frame?${qs({ path: this.sources[i].path, t: local.toFixed(4), w: 960 })}`;
+    const im = new Image();
+    im.onload = () => { if (my === this.token) { this.img.src = url; this.busy.textContent = ""; } };
+    im.onerror = () => { if (my === this.token) this.busy.textContent = "could not decode frame"; };
+    im.src = url;
+  }
+
+  async frameTimes(i, local) {
+    const key = `${i}:${Math.floor(local / 2)}`;
+    if (!this.frameCache.has(key)) {
+      this.frameCache.set(key, api(`/api/frames?${qs({ path: this.sources[i].path, t: local.toFixed(3) })}`)
+        .then((d) => d.times));
+    }
+    return this.frameCache.get(key);
+  }
+
+  /** Real timestamp of the frame currently shown (first frame >= t). */
+  async exactTime() {
+    const { i, local } = this.locate(this.t);
+    const times = await this.frameTimes(i, local);
+    const f = times.find((x) => x >= local - 0.0005);
+    return f === undefined ? this.t : this.offsets[i] + f;
+  }
+
+  async step(dir) {
+    const { i, local } = this.locate(this.t);
+    let times = await this.frameTimes(i, local);
+    let cur = times.findIndex((x) => x >= local - 0.0005);
+    if (cur < 0) cur = times.length;
+    let target = times[cur + (dir > 0 ? 1 : -1)];
+    if (target === undefined) {
+      times = await api(`/api/frames?${qs({ path: this.sources[i].path, t: (local + dir * 1.5).toFixed(3) })}`).then((d) => d.times);
+      target = dir > 0 ? times.find((x) => x > local + 0.0005) : [...times].reverse().find((x) => x < local - 0.0005);
+    }
+    if (target === undefined) return;
+    await this.seek(this.offsets[i] + target);
+    this.exact = this.t;
+    this.updateInfo();
+  }
+
+  updateInfo() {
+    const { i, local } = this.locate(this.t);
+    this.timeEl.textContent = fmt(this.t);
+    this.timeBox.value = fmt(this.t);
+    this.whereEl.textContent = (this.sources.length > 1 ? `disc ${i + 1} @ ${fmt(local)} · ` : "")
+      + `${base(this.sources[i].path)} · total ${fmt(this.total, false)}`;
+    this.opts.onMove?.(this.t);
+  }
+
+  async play() {
+    const { i, local } = this.locate(this.t);
+    this.busy.textContent = "preparing preview…";
+    this.video.src = `/api/clip?${qs({ path: this.sources[i].path, t: local.toFixed(2), dur: 8 })}`;
+    this.video.classList.remove("hidden");
+    this.video.oncanplay = () => { this.busy.textContent = ""; };
+    try { await this.video.play(); } catch (e) { /* user can press play */ }
+  }
+
+  async mark(kind) {
+    const t = await this.exactTime();
+    if (kind === "in") { this.pendingIn = t; toast(`Cut starts at ${fmt(t)} - now move to where the movie should resume and press "Resume here"`); }
+    else {
+      if (this.pendingIn === undefined) { toast("Press \"Cut from here\" first", true); return; }
+      if (t <= this.pendingIn) { toast("Resume point must be after the cut start", true); return; }
+      this.opts.onCut?.({ start: this.pendingIn, end: t });
+      this.pendingIn = undefined;
+    }
+    this.renderOverlay();
+  }
+}
+
+// ---------------------------------------------------------------- track editor
+function trackEditor(plan, { onChange, defaults } = {}) {
+  const wrap = h("div");
+  const changed = () => { render(); onChange?.(plan); };
+  function render() {
+    const rows = plan.tracks.map((t) => {
+      const set = (k) => (e) => {
+        t[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+        if (k === "default" && t.default) {
+          for (const o of plan.tracks) if (o !== t && o.type === t.type) o.default = false;
+        }
+        changed();
+      };
+      return h("tr", { class: t.keep ? "" : "off" },
+        h("td", { class: "narrow" }, h("input", { type: "checkbox", checked: t.keep, onchange: set("keep") })),
+        h("td", { class: "narrow" }, { video: "🎞 Video", audio: "🔊 Audio", subtitles: "💬 Subs" }[t.type] || t.type),
+        h("td", { class: "narrow" }, t.codec),
+        h("td", { style: "width:70px" }, h("input", { type: "text", value: t.language || "", onchange: set("language") })),
+        h("td", {}, h("input", { type: "text", value: t.name || "", placeholder: "(no name)", onchange: set("name") })),
+        h("td", { class: "narrow" }, h("label", { class: "inline" }, h("input", { type: "checkbox", checked: t.default, onchange: set("default") }), "default")),
+        h("td", { class: "narrow" }, h("label", { class: "inline" }, h("input", { type: "checkbox", checked: t.forced, onchange: set("forced") }), "forced")),
+        h("td", { class: "narrow dim" }, t.props || (t.sub_kind ? t.sub_kind.toUpperCase() : "")),
+        h("td", { class: "narrow dim" }, `#${t.id}`));
+    });
+    wrap.replaceChildren(
+      h("table", { class: "grid" },
+        h("tr", {}, ...["Keep", "Type", "Codec", "Lang", "Name", "Default", "Forced", "Properties", "ID"].map((x) => h("th", {}, x))),
+        ...rows),
+      h("div", { class: "row", style: "margin-top:8px" },
+        h("label", { class: "inline" }, h("input", { type: "checkbox", checked: plan.chapters !== false, onchange: (e) => { plan.chapters = e.target.checked; changed(); } }), "Keep chapters"),
+        h("label", { class: "inline" }, h("input", { type: "checkbox", checked: !!plan.tags, onchange: (e) => { plan.tags = e.target.checked; changed(); } }), "Keep tags"),
+        h("span", { class: "spacer" }),
+        defaults ? h("button", { class: "small", onclick: () => { Object.assign(plan, clone(defaults)); changed(); } }, "Reset to defaults") : null));
+  }
+  render();
+  return wrap;
+}
+
+function audioOutputsEditor(outputs, onChange) {
+  const wrap = h("div");
+  function render() {
+    wrap.replaceChildren(h("table", { class: "grid" },
+      h("tr", {}, ...["Keep", "From track", "Encoder", "Bitrate", "Channels", "Name", "Default"].map((x) => h("th", {}, x))),
+      ...outputs.map((o) => {
+        const set = (k, num) => (e) => {
+          o[k] = e.target.type === "checkbox" ? e.target.checked : (num ? Number(e.target.value) : e.target.value);
+          if (k === "default" && o.default) outputs.forEach((x) => { if (x !== o) x.default = false; });
+          render(); onChange?.();
+        };
+        return h("tr", { class: o.keep === false ? "off" : "" },
+          h("td", { class: "narrow" }, h("input", { type: "checkbox", checked: o.keep !== false, onchange: set("keep") })),
+          h("td", { class: "narrow" }, `#${o.source}`),
+          h("td", { class: "narrow" }, h("select", { onchange: set("encoder") },
+            ...["ac3", "eac3", "aac", "libopus", "flac"].map((x) => h("option", { value: x, selected: o.encoder === x }, x)))),
+          h("td", { style: "width:90px" }, h("input", { type: "number", value: o.bitrate, style: "width:80px", onchange: set("bitrate", true) })),
+          h("td", { style: "width:80px" }, h("input", { type: "number", value: o.channels, style: "width:60px", onchange: set("channels", true) })),
+          h("td", {}, h("input", { type: "text", value: o.name, onchange: set("name") })),
+          h("td", { class: "narrow" }, h("input", { type: "checkbox", checked: !!o.default, onchange: set("default") })));
+      })));
+  }
+  render();
+  return wrap;
+}
+
+// ---------------------------------------------------------------- state
+const state = {
+  settings: null,
+  tv: newTv(),
+  movie: newMovie(),
+  browsePath: null,
+};
+
+function newTv() {
+  return { id: null, name: "", files: [], show: null, episodes: [], used: {}, assignments: {},
+           plans: {}, defaults: {}, sel: null, preview: null, startId: null };
+}
+function newMovie() {
+  return { id: null, name: "", inputs: [], title: "", year: "", cuts: [], mode: "render",
+           preset: "", crop: "preset", speed: "", track_plan: null, audio_outputs: null, plan: null };
+}
+
+// ---------------------------------------------------------------- projects (save / load)
+let saveTimer = null;
+function autosave(kind) {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => guard(() => saveProject(kind, true)), 1200);
+}
+
+function projectData(kind) {
+  const s = state[kind];
+  if (kind === "tv") {
+    const { files, show, assignments, plans, defaults, startId } = s;
+    return { files, show, assignments, plans, defaults, startId };
+  }
+  const { inputs, title, year, cuts, mode, preset, crop, speed, track_plan, audio_outputs } = s;
+  return { inputs, title, year, cuts, mode, preset, crop, speed, track_plan, audio_outputs };
+}
+
+async function saveProject(kind, quiet = false) {
+  const s = state[kind];
+  const name = kind === "tv" ? (s.show ? `${s.show.name}` : s.name || "TV batch")
+    : (s.title ? `${s.title}${s.year ? ` (${s.year})` : ""}` : "Movie");
+  if (kind === "tv" && !s.files.length && !s.show) return;
+  if (kind === "movie" && !s.inputs.length) return;
+  const r = await api("/api/project", { id: s.id, kind, name, data: projectData(kind) });
+  s.id = r.id; s.name = name;
+  if (!quiet) toast("Saved");
+  renderProjectBar();
+}
+
+async function openProject(kind) {
+  const list = await api(`/api/projects?kind=${kind}`);
+  const close = modal(h("div", {},
+    h("h3", {}, kind === "tv" ? "Saved TV batches" : "Saved movies"),
+    list.length ? null : h("p", { class: "dim" }, "Nothing saved yet."),
+    ...list.map((p) => h("div", { class: "row", style: "padding:4px 0" },
+      h("button", {
+        onclick: async () => {
+          const full = await api(`/api/project?id=${p.id}`);
+          state[kind] = Object.assign(kind === "tv" ? newTv() : newMovie(), full.data, { id: p.id, name: p.name });
+          close();
+          if (kind === "tv" && state.tv.show) await loadEpisodes(state.tv.show.id, true);
+          kind === "tv" ? renderTv() : renderMovie();
+        },
+      }, "Open"),
+      h("span", { class: "grow" }, p.name),
+      h("span", { class: "dim" }, new Date(p.updated * 1000).toLocaleString()),
+      h("button", { class: "small danger", onclick: async () => { await api("/api/project/delete", { id: p.id }); close(); openProject(kind); } }, "Delete")))));
+}
+
+function renderProjectBar() {
+  const tab = currentTab();
+  const bar = $("#project-bar");
+  if (tab !== "tv" && tab !== "movie") { bar.replaceChildren(); return; }
+  const s = state[tab];
+  bar.replaceChildren(
+    h("span", { class: "dim" }, s.id ? `Project: ${s.name}` : "Unsaved"),
+    h("button", { class: "small", onclick: () => { state[tab] = tab === "tv" ? newTv() : newMovie(); tab === "tv" ? renderTv() : renderMovie(); renderProjectBar(); } }, "New"),
+    h("button", { class: "small", onclick: () => guard(() => openProject(tab)) }, "Open…"),
+    h("button", { class: "small", onclick: () => guard(() => saveProject(tab)) }, "Save"));
+}
+
+// ================================================================= TV
+async function loadEpisodes(showId, keep = false) {
+  const d = await api(`/api/tv/episodes?show=${showId}`);
+  state.tv.show = { id: d.show.id, name: d.show.name, year: d.show.year };
+  state.tv.episodes = d.episodes;
+  state.tv.used = d.used;
+  if (!keep) state.tv.startId = null;
+}
+
+const epById = (id) => state.tv.episodes.find((e) => e.id === id);
+
+function assign(path, epId, add = false) {
+  const tv = state.tv;
+  // An episode lives in one file only: take it away from any other file.
+  for (const [p, a] of Object.entries(tv.assignments)) {
+    if (p !== path) a.episodes = (a.episodes || []).filter((x) => x !== epId);
+  }
+  const a = tv.assignments[path] || (tv.assignments[path] = { episodes: [] });
+  if (add) {
+    if (!a.episodes.includes(epId)) a.episodes.push(epId);
+  } else {
+    a.episodes = [epId];
+  }
+  a.episodes.sort((x, y) => { const ex = epById(x), ey = epById(y); return ex.season - ey.season || ex.number - ey.number; });
+  a.kind = a.episodes.length > 1 ? "double" : "episode";
+  a.why = "set by you";
+  tv.preview = null;
+  autosave("tv");
+}
+
+function unassign(path, epId = null) {
+  const a = state.tv.assignments[path];
+  if (!a) return;
+  a.episodes = epId === null ? [] : a.episodes.filter((x) => x !== epId);
+  a.kind = a.episodes.length ? a.kind : "extra";
+  a.why = "set by you";
+  state.tv.preview = null;
+  autosave("tv");
+}
+
+function shiftAssignments(fromPath, dir) {
+  // Move every assignment from this file onward one episode later/earlier.
+  const tv = state.tv;
+  const regular = tv.episodes.filter((e) => !e.special);
+  const idx = tv.files.findIndex((f) => f.path === fromPath);
+  for (const f of tv.files.slice(idx)) {
+    const a = tv.assignments[f.path];
+    if (!a || !a.episodes.length) continue;
+    a.episodes = a.episodes.map((id) => {
+      const k = regular.findIndex((e) => e.id === id) + dir;
+      return regular[Math.min(Math.max(k, 0), regular.length - 1)].id;
+    });
+    a.why = "shifted";
+  }
+  tv.preview = null;
+  autosave("tv");
+}
+
+function renderTv() {
+  const tv = state.tv;
+  const root = $("#tab-tv");
+  const scrubHost = h("div");
+  const selFile = tv.files.find((f) => f.path === tv.sel);
+
+  // ---- step 1: files
+  const filesPanel = h("div", { class: "panel" },
+    h("h2", {}, h("span", { class: "step" }, "1"), "Ripped titles",
+      h("span", { class: "spacer" }),
+      h("button", { class: "small", onclick: () => guard(addTvFiles) }, "Add folder / files…"),
+      tv.files.length ? h("button", { class: "small", onclick: () => { tv.files = []; tv.assignments = {}; tv.plans = {}; tv.sel = null; renderTv(); } }, "Clear") : null),
+    tv.files.length ? null : h("p", { class: "dim" }, "Add the folder ARM made for a disc (e.g. title_t00.mkv, title_t01.mkv …)."),
+    h("div", { class: "filelist" }, ...tv.files.map((f) => fileCard(f))));
+
+  // ---- step 2: show
+  const showPanel = h("div", { class: "panel" },
+    h("h2", {}, h("span", { class: "step" }, "2"), "Show",
+      tv.show ? h("span", {}, `${tv.show.name} (${tv.show.year || "?"})`) : null),
+    h("div", { class: "row" },
+      h("input", { type: "text", id: "show-q", class: "grow", placeholder: "Search TVmaze for the show…", value: tv.show?.name || "",
+        onkeydown: (e) => { if (e.key === "Enter") guard(searchShow); } }),
+      h("button", { onclick: () => guard(searchShow) }, "Search")),
+    h("div", { class: "results", id: "show-results" }));
+
+  // ---- viewer + compare
+  const viewer = h("div", { class: "panel" },
+    h("h2", {}, "Viewer", selFile ? h("span", { class: "dim" }, base(selFile.path)) : null),
+    selFile ? scrubHost : h("p", { class: "dim" }, "Click a title to scrub through it."),
+    selFile ? compareCard(selFile) : null);
+
+  // ---- step 3: episodes
+  const epPanel = h("div", { class: "panel" },
+    h("h2", {}, h("span", { class: "step" }, "3"), "Match episodes"),
+    tv.show ? h("div", { class: "row" },
+      h("span", { class: "dim" }, "Start at"),
+      h("select", { id: "start-ep", onchange: (e) => { tv.startId = Number(e.target.value) || null; } },
+        h("option", { value: "" }, "first episode not done yet"),
+        ...tv.episodes.filter((e) => !e.special).map((e) => h("option", { value: e.id, selected: tv.startId === e.id }, `${epCode(e)} ${e.name}`))),
+      h("button", { class: "primary", disabled: !tv.files.length, onclick: () => guard(suggest) }, "Suggest pairing"),
+      h("button", { onclick: () => { tv.assignments = {}; tv.preview = null; renderTv(); } }, "Clear pairing"))
+      : h("p", { class: "dim" }, "Pick the show first."),
+    tv.show ? h("p", { class: "dim", style: "font-size:12px" },
+      "Select a title on the left, then click an episode to pair it. Shift+click adds a second episode (double-length titles). Episodes already done on earlier discs are faded.") : null,
+    tv.show ? episodeList() : null);
+
+  // ---- step 4: tracks
+  const tracksPanel = h("div", { class: "panel" },
+    h("h2", {}, h("span", { class: "step" }, "4"), "Tracks", selFile ? h("span", { class: "dim" }, base(selFile.path)) : null),
+    selFile ? tvTrackEditor(selFile) : h("p", { class: "dim" }, "Select a title to check its tracks. The defaults follow your rules (5.1 AC-3 default + AAC \"Stereo\", PGS > SRT > VobSub, no tags)."));
+
+  // ---- step 5: names + apply
+  const applyPanel = h("div", { class: "panel" },
+    h("h2", {}, h("span", { class: "step" }, "5"), "Name & write episodes"),
+    h("div", { class: "row" },
+      h("button", { disabled: !tv.show || !tv.files.length, onclick: () => guard(previewTv) }, "Preview names"),
+      h("button", { class: "primary", disabled: !tv.preview || tv.preview.problems.length, onclick: () => guard(applyTv) }, "Write episodes"),
+      h("span", { class: "dim" }, state.settings?.tv_library ? `→ ${state.settings.tv_library}` : "Set the TV library folder in Settings")),
+    tv.preview ? previewTable(tv.preview) : null,
+    tv.show ? historyBox() : null);
+
+  root.replaceChildren(
+    h("div", { class: "cols" },
+      h("div", {}, filesPanel, viewer),
+      h("div", {}, showPanel, epPanel)),
+    tracksPanel, applyPanel);
+
+  if (selFile) {
+    tv.scrubber = new Scrubber([{ path: selFile.path, duration: selFile.duration }], {
+      chapters: () => selFile.chapters || [],
+      start: Math.min(selFile.duration * 0.25, 120),
+    });
+    scrubHost.append(tv.scrubber.el);
+  }
+}
+
+function fileCard(f) {
+  const tv = state.tv;
+  const a = tv.assignments[f.path];
+  const chips = [];
+  if (a && a.episodes.length) {
+    for (const id of a.episodes) {
+      const e = epById(id);
+      chips.push(h("span", { class: "chip" }, e ? `${epCode(e)} ${e.name}` : `#${id}`,
+        h("button", { title: "Remove", onclick: (ev) => { ev.stopPropagation(); unassign(f.path, id); renderTv(); } }, "✕")));
+    }
+  } else if (a && (a.kind === "extra" || a.kind === "playall")) {
+    chips.push(h("span", { class: "chip extra" }, a.kind === "playall" ? "Play All - skipped" : "Extra - skipped"));
+  } else {
+    chips.push(h("span", { class: "chip none" }, "not paired"));
+  }
+  const plan = tv.plans[f.path];
+  const edited = plan && JSON.stringify(plan) !== JSON.stringify(f.plan);
+  return h("div", { class: "file" + (tv.sel === f.path ? " sel" : ""), onclick: () => { tv.sel = f.path; renderTv(); } },
+    h("img", { src: `/api/thumb?${qs({ path: f.path, t: (f.duration * 0.3).toFixed(1) })}`, loading: "lazy" }),
+    h("div", {},
+      h("div", { class: "name" }, base(f.path)),
+      h("div", { class: "dim" }, `${fmt(f.duration, false)} · ${(f.size / 1e9).toFixed(2)} GB`,
+        edited ? h("span", { title: "custom track choices" }, " · tracks edited") : null),
+      h("div", { class: "chips" }, ...chips),
+      a?.why ? h("div", { class: "why" }, a.why) : null));
+}
+
+function compareCard(f) {
+  const a = state.tv.assignments[f.path];
+  if (!a || !a.episodes.length) return h("p", { class: "dim", style: "margin-top:8px" }, "Not paired yet.");
+  const shift = h("div", { class: "row", style: "margin-top:4px" },
+    h("span", { class: "dim" }, "Off by one from this title on?"),
+    h("button", { class: "small", title: "Move this title and every later one to the previous episode", onclick: () => { shiftAssignments(f.path, -1); renderTv(); } }, "◀ All one episode earlier"),
+    h("button", { class: "small", title: "Move this title and every later one to the next episode", onclick: () => { shiftAssignments(f.path, 1); renderTv(); } }, "All one episode later ▶"));
+  return h("div", { class: "compare", style: "margin-top:10px" }, shift,
+    ...a.episodes.map((id) => {
+      const e = epById(id);
+      if (!e) return null;
+      return h("div", { class: "row", style: "align-items:flex-start;flex-wrap:nowrap" },
+        e.image ? h("img", { src: e.image, style: "width:200px" }) : null,
+        h("div", {},
+          h("div", {}, h("b", {}, `${epCode(e)} · ${e.name}`)),
+          h("div", { class: "dim" }, `${e.airdate || ""}${e.runtime ? ` · ${e.runtime} min slot` : ""} · this title ${mins(f.duration)}`),
+          h("p", { style: "font-size:12.5px" }, e.summary || "")));
+    }));
+}
+
+function episodeList() {
+  const tv = state.tv;
+  const mine = {};
+  for (const [p, a] of Object.entries(tv.assignments)) for (const id of a.episodes || []) mine[id] = p;
+  const groups = {};
+  for (const e of tv.episodes) (groups[e.season] ||= []).push(e);
+  return h("div", { class: "eplist" },
+    ...Object.keys(groups).sort((a, b) => (a === "0") - (b === "0") || a - b).map((season) => [
+      h("h3", {}, season === "0" ? "Specials (Season 00 - numbering may differ from Jellyfin)" : `Season ${season}`),
+      ...groups[season].map((e) => {
+        const used = tv.used[e.id];
+        const cls = "ep" + (mine[e.id] ? " mine" : "") + (used && !mine[e.id] ? " used" : "");
+        return h("div", {
+          class: cls, title: used ? `Already done: ${used}` : "",
+          onclick: (ev) => {
+            if (!tv.sel) { toast("Select a title on the left first", true); return; }
+            assign(tv.sel, e.id, ev.shiftKey); renderTv();
+          },
+        },
+          e.image ? h("img", { src: e.image, loading: "lazy" }) : h("div", { style: "width:96px;aspect-ratio:16/9;background:#000;border-radius:4px" }),
+          h("div", {},
+            h("div", {}, h("span", { class: "code" }, epCode(e)), e.name),
+            h("div", { class: "meta" }, [e.airdate, e.runtime ? `${e.runtime} min` : "",
+              mine[e.id] ? `→ ${base(mine[e.id])}` : "", used && !mine[e.id] ? "done" : ""].filter(Boolean).join(" · ")),
+            h("div", { class: "sum" }, e.summary || "")));
+      })]));
+}
+
+function tvTrackEditor(f) {
+  const tv = state.tv;
+  if (!tv.plans[f.path]) tv.plans[f.path] = clone(f.plan);
+  const plan = tv.plans[f.path];
+  const same = tv.files.filter((o) => o !== f && JSON.stringify(o.signature) === JSON.stringify(f.signature));
+  return h("div", {},
+    trackEditor(plan, { defaults: f.plan, onChange: () => { tv.preview = null; autosave("tv"); } }),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", {
+        disabled: !same.length, onclick: () => {
+          for (const o of same) {
+            const p = clone(plan);
+            p.tracks.forEach((t, k) => { t.id = o.plan.tracks[k].id; });
+            tv.plans[o.path] = p;
+          }
+          toast(`Copied to ${same.length} other title(s)`); autosave("tv"); renderTv();
+        },
+      }, `Use these track choices for the ${same.length} other title(s) with the same tracks`)));
+}
+
+async function addTvFiles() {
+  const paths = await pickFiles({ title: "Choose a disc folder or titles" });
+  if (!paths || !paths.length) return;
+  toast("Reading files…");
+  const files = await api("/api/tv/files", { paths });
+  const known = new Set(state.tv.files.map((f) => f.path));
+  state.tv.files.push(...files.filter((f) => !known.has(f.path)));
+  if (!state.tv.sel && state.tv.files.length) state.tv.sel = state.tv.files[0].path;
+  state.tv.preview = null;
+  renderTv(); autosave("tv");
+}
+
+async function searchShow() {
+  const q = $("#show-q").value.trim();
+  if (!q) return;
+  const res = await api(`/api/tv/search?${qs({ q })}`);
+  $("#show-results").replaceChildren(...res.slice(0, 8).map((s) => h("div", {
+    class: "show", onclick: () => guard(async () => { await loadEpisodes(s.id); state.tv.preview = null; renderTv(); autosave("tv"); }),
+  },
+    s.image ? h("img", { src: s.image }) : h("div"),
+    h("div", {}, h("b", {}, s.name), h("span", { class: "dim" }, ` ${s.year || ""} ${s.network ? "· " + s.network : ""}`),
+      h("div", { class: "dim", style: "font-size:12px" }, (s.summary || "").slice(0, 160))))));
+  if (!res.length) toast("No shows found", true);
+}
+
+async function suggest() {
+  const tv = state.tv;
+  const r = await api("/api/tv/suggest", { files: tv.files, show_id: tv.show.id, start_id: tv.startId });
+  tv.assignments = r;
+  tv.preview = null;
+  renderTv(); autosave("tv");
+}
+
+async function previewTv() {
+  const tv = state.tv;
+  tv.preview = await api("/api/tv/preview", { show: tv.show, files: tv.files, assignments: tv.assignments, plans: tv.plans });
+  renderTv();
+}
+
+function previewTable(p) {
+  return h("div", { style: "margin-top:10px" },
+    p.problems.length ? h("div", { class: "problems" }, ...p.problems.map((x) => h("div", {}, (x.path ? base(x.path) + ": " : "") + x.msg))) : null,
+    h("table", { class: "grid" },
+      h("tr", {}, h("th", {}, "Title"), h("th", {}, "Becomes"), h("th", {}, "Tracks")),
+      ...p.rows.map((r) => h("tr", { class: r.skip ? "off" : "" },
+        h("td", { class: "mono" }, r.name),
+        h("td", { class: "mono" }, r.skip ? "(skipped)" : r.rel,
+          r.exists ? h("span", { class: "bad" }, "  already exists") : null,
+          r.already_done?.length ? h("span", { class: "dim" }, "  (episode done before)") : null),
+        h("td", { class: "dim" }, r.tracks || "defaults")))));
+}
+
+async function applyTv() {
+  const tv = state.tv;
+  await saveProject("tv", true);
+  const job = await api("/api/tv/apply", { show: tv.show, files: tv.files, assignments: tv.assignments, plans: tv.plans, project_id: tv.id });
+  toast(`Started: ${job.title}`);
+  watchJob(job.id, async () => {
+    await loadEpisodes(tv.show.id, true); tv.preview = null; renderTv();
+  });
+}
+
+function historyBox() {
+  const box = h("details", { style: "margin-top:12px" }, h("summary", {}, "History for this show (undo)"));
+  box.addEventListener("toggle", () => guard(async () => {
+    if (!box.open) return;
+    const hist = await api(`/api/history?show=${state.tv.show.id}`);
+    box.replaceChildren(box.firstChild, ...(hist.length ? hist.map((x) => h("div", { class: "row", style: "padding:4px 0" },
+      h("span", {}, new Date(x.created * 1000).toLocaleString()),
+      h("span", { class: "dim grow" }, `${x.data.items.filter((i) => i.ok).length} episode(s): `,
+        x.data.items.filter((i) => i.ok).map((i) => base(i.dest)).join(", ")),
+      x.undone ? h("span", { class: "dim" }, "undone") :
+        h("button", { class: "small danger", onclick: () => guard(async () => {
+          if (!confirm("Delete those written episode files (and put back moved originals)?")) return;
+          const r = await api("/api/undo", { id: x.id });
+          toast(r.log.join(" · ") || "Undone");
+          await loadEpisodes(state.tv.show.id, true); renderTv();
+        }) }, "Undo"))) : [h("p", { class: "dim" }, "Nothing written yet.")]));
+  }));
+  return box;
+}
+
+// ================================================================= MOVIE
+function renderMovie() {
+  const mv = state.movie;
+  const root = $("#tab-movie");
+  const scrubHost = h("div");
+
+  const srcPanel = h("div", { class: "panel" },
+    h("h2", {}, h("span", { class: "step" }, "1"), "Source discs",
+      h("span", { class: "spacer" }),
+      h("button", { class: "small", onclick: () => guard(addMovieFiles) }, "Add disc file(s)…")),
+    mv.inputs.length ? h("table", { class: "grid" },
+      ...mv.inputs.map((f, k) => h("tr", {},
+        h("td", { class: "narrow" }, `Disc ${k + 1}`),
+        h("td", { class: "mono" }, base(f.path)),
+        h("td", { class: "narrow" }, fmt(f.duration, false)),
+        h("td", { class: "narrow" },
+          h("button", { class: "small", disabled: k === 0, onclick: () => { [mv.inputs[k - 1], mv.inputs[k]] = [mv.inputs[k], mv.inputs[k - 1]]; movieChanged(true); } }, "↑"),
+          h("button", { class: "small", onclick: () => { mv.inputs.splice(k, 1); movieChanged(true); } }, "✕")))))
+      : h("p", { class: "dim" }, "Add the raw MakeMKV rip(s) in disc order. For 'render' start from the untouched rip; for lossless cleanup an already-encoded file is fine."),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("span", {}, "Title"), h("input", { type: "text", value: mv.title, class: "grow", onchange: (e) => { mv.title = e.target.value; movieChanged(); } }),
+      h("span", {}, "Year"), h("input", { type: "text", value: mv.year, style: "width:70px", onchange: (e) => { mv.year = e.target.value; movieChanged(); } })));
+
+  const cutPanel = h("div", { class: "panel" },
+    h("h2", {}, h("span", { class: "step" }, "2"), "Cuts",
+      h("span", { class: "dim" }, "red = removed · yellow ticks = chapters · dashed = next disc")),
+    mv.inputs.length ? scrubHost : h("p", { class: "dim" }, "Add a disc first."),
+    mv.cuts.length ? h("table", { class: "grid", style: "margin-top:10px" },
+      h("tr", {}, h("th", {}, "#"), h("th", {}, "Cut from (first frame removed)"), h("th", {}, "Resume at (first frame kept)"), h("th", {}, "Length"), h("th", {})),
+      ...mv.cuts.map((c, k) => h("tr", {},
+        h("td", { class: "narrow" }, k + 1),
+        h("td", {}, h("input", { type: "text", class: "mono", value: fmt(c.start), onchange: (e) => { const v = parseTime(e.target.value); if (v !== null) { c.start = v; movieChanged(); } } }),
+          h("button", { class: "small", onclick: () => mv.scrubber?.seek(c.start) }, "go")),
+        h("td", {}, h("input", { type: "text", class: "mono", value: fmt(c.end), onchange: (e) => { const v = parseTime(e.target.value); if (v !== null) { c.end = v; movieChanged(); } } }),
+          h("button", { class: "small", onclick: () => mv.scrubber?.seek(c.end) }, "go")),
+        h("td", { class: "narrow" }, fmt(c.end - c.start)),
+        h("td", { class: "narrow" }, h("button", { class: "small danger", onclick: () => { mv.cuts.splice(k, 1); movieChanged(); } }, "Remove")))))
+      : null);
+
+  const presetSel = h("select", { onchange: (e) => { mv.preset = e.target.value; movieChanged(); } },
+    h("option", { value: "" }, "Auto (SD/HD preset from Settings)"));
+  api("/api/presets").then((ps) => ps.forEach((p) => presetSel.append(h("option", { value: p.path, selected: mv.preset === p.path, title: p.describe }, p.name))));
+
+  const outPanel = h("div", { class: "panel" },
+    h("h2", {}, h("span", { class: "step" }, "3"), "Output"),
+    h("div", { class: "form-grid" },
+      h("span", {}, "Mode"),
+      h("div", { class: "row" },
+        h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "render", onchange: () => { mv.mode = "render"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } }), "Re-encode, frame-exact cuts (HandBrake preset)"),
+        h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "lossless", onchange: () => { mv.mode = "lossless"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } }), "Lossless, cuts snap to keyframes")),
+      mv.mode === "render" ? [
+        h("span", {}, "Preset"), presetSel,
+        h("span", {}, "Crop black bars"),
+        h("select", { onchange: (e) => { mv.crop = e.target.value; movieChanged(); } },
+          ...[["preset", "As the preset says"], ["auto", "Detect automatically"], ["none", "Don't crop"]].map(([v, t]) => h("option", { value: v, selected: mv.crop === v }, t))),
+        h("span", {}, "Speed"),
+        h("select", { onchange: (e) => { mv.speed = e.target.value; movieChanged(); } },
+          ...[["", "As the preset says"], ["ultrafast", "ultrafast (quick test)"], ["medium", "medium"], ["slow", "slow"], ["slower", "slower"]].map(([v, t]) => h("option", { value: v, selected: mv.speed === v }, t))),
+      ] : []));
+
+  const trackPanel = h("div", { class: "panel" },
+    h("h2", {}, h("span", { class: "step" }, "4"), "Tracks"),
+    mv.plan ? movieTrackEditors() : h("p", { class: "dim" }, "Press 'Check plan' to see the tracks."));
+
+  const planPanel = h("div", { class: "panel" },
+    h("h2", {}, h("span", { class: "step" }, "5"), "Plan & start"),
+    h("div", { class: "row" },
+      h("button", { disabled: !mv.inputs.length, onclick: () => guard(planMovie) }, "Check plan"),
+      h("button", { class: "primary", disabled: !mv.plan, onclick: () => guard(runMovie) }, mv.mode === "render" ? "Start encode" : "Start remux")),
+    mv.plan ? planView(mv.plan) : null);
+
+  root.replaceChildren(h("div", { class: "cols" }, h("div", {}, srcPanel, cutPanel), h("div", {}, outPanel, trackPanel, planPanel)));
+
+  if (mv.inputs.length) {
+    const prev = mv.scrubber?.t;
+    mv.scrubber = new Scrubber(mv.inputs.map((f) => ({ path: f.path, duration: f.duration })), {
+      markButtons: true,
+      start: prev,
+      cuts: () => mv.cuts,
+      chapters: () => mv.plan?.chapters_in || joinedChapters(),
+      onCut: (c) => { mv.cuts.push(c); mv.cuts.sort((a, b) => a.start - b.start); movieChanged(); },
+    });
+    scrubHost.append(mv.scrubber.el);
+  }
+}
+
+function joinedChapters() {
+  const out = []; let off = 0;
+  for (const f of state.movie.inputs) { for (const c of f.chapters || []) out.push({ time: off + c.time, title: c.title }); off += f.duration; }
+  return out;
+}
+
+function movieChanged(rerenderAll = false) {
+  state.movie.plan = null;
+  autosave("movie");
+  renderMovie();
+}
+
+async function addMovieFiles() {
+  const paths = await pickFiles({ title: "Choose the disc file(s) in order", folders: false });
+  if (!paths || !paths.length) return;
+  for (const p of paths) state.movie.inputs.push(await api(`/api/probe?${qs({ path: p })}`));
+  if (!state.movie.title) {
+    const first = state.movie.inputs[0].path;
+    let stem = base(first).replace(/\.[^.]+$/, "");
+    // ARM / MakeMKV names files title_t00 etc.; the folder holds the movie name then.
+    if (/^(title_?t?\d+|disc\s*\d+|[A-Z0-9_]+_t\d+)$/i.test(stem)) stem = base(first.slice(0, first.length - base(first).length - 1));
+    const m = stem.match(/^(.*?)(?:\s*\((\d{4})\))?$/);
+    state.movie.title = m[1].replace(/[_.]/g, " ").trim();
+    if (m[2]) state.movie.year = m[2];
+  }
+  movieChanged(true);
+}
+
+function moviePayload() {
+  const mv = state.movie;
+  return { inputs: mv.inputs.map((f) => f.path), cuts: mv.cuts, mode: mv.mode, preset: mv.preset, crop: mv.crop,
+           speed: mv.speed, title: mv.title, year: mv.year, track_plan: mv.track_plan, audio_outputs: mv.audio_outputs };
+}
+
+async function planMovie() {
+  const mv = state.movie;
+  toast(mv.mode === "render" && (mv.crop === "auto" || mv.crop === "preset") ? "Checking plan (black-bar detection can take a few seconds)…" : "Checking plan…");
+  mv.plan = await api("/api/movie/plan", moviePayload());
+  if (!mv.track_plan) { mv.track_plan = mv.plan.track_plan; mv.defaultTrackPlan = clone(mv.plan.track_plan); }
+  if (mv.mode === "render" && !mv.audio_outputs) mv.audio_outputs = mv.plan.audio_outputs;
+  autosave("movie");
+  renderMovie();
+}
+
+function movieTrackEditors() {
+  const mv = state.movie;
+  const replan = () => { mv.plan = Object.assign(mv.plan, { stale: true }); autosave("movie"); };
+  const parts = [trackEditor(mv.track_plan, { defaults: mv.defaultTrackPlan, onChange: replan })];
+  if (mv.mode === "render") {
+    parts.unshift(h("p", { class: "dim", style: "font-size:12px" },
+      "Source tracks from the rip. A kept audio track is the source for the encoded audio below."));
+    parts.push(h("h3", { style: "font-size:13px;margin:14px 0 6px" }, "Encoded audio tracks (in this order)"),
+      audioOutputsEditor(mv.audio_outputs || [], replan),
+      h("button", { class: "small", style: "margin-top:6px", onclick: () => { mv.audio_outputs = null; guard(planMovie); } }, "Rebuild from preset"));
+  }
+  return h("div", {}, ...parts);
+}
+
+function planView(p) {
+  return h("div", { style: "margin-top:10px" },
+    p.stale ? h("div", { class: "problems" }, h("div", {}, "Tracks changed - press 'Check plan' again to confirm.")) : null,
+    h("div", {}, h("b", {}, "Output: "), h("span", { class: "mono" }, p.output), p.exists ? h("span", { class: "bad" }, "  (already exists - will be replaced)") : null),
+    h("div", {}, h("b", {}, "Length: "), `${fmt(p.out_duration)} (removed ${fmt(p.joined.total - p.out_duration)})`),
+    p.profile ? h("div", {}, h("b", {}, "Encode: "), p.profile) : null,
+    p.crop ? h("div", {}, h("b", {}, "Crop: "), `${p.source_size[0]}x${p.source_size[1]} → ${p.crop[0]}x${p.crop[1]}`) : null,
+    p.warnings?.length ? h("div", { class: "problems" }, ...p.warnings.map((w) => h("div", {}, w))) : null,
+    h("h3", { style: "font-size:13px;margin:12px 0 6px" }, `Chapters (${p.chapters_out.length})`),
+    h("table", { class: "grid" },
+      h("tr", {}, h("th", {}, "New time"), h("th", {}, "Title"), h("th", {}, "Was at")),
+      ...p.chapters_out.map((c) => h("tr", {},
+        h("td", { class: "mono" }, fmt(c.time)), h("td", {}, c.title),
+        h("td", { class: "mono dim" }, fmt(c.from), c.moved ? " (was inside a cut → moved to the cut point)" : "")))),
+    h("details", { style: "margin-top:8px" }, h("summary", {}, "Full plan text"), h("pre", { class: "log" }, p.text)));
+}
+
+async function runMovie() {
+  const mv = state.movie;
+  if (mv.plan.exists && !confirm("The output file already exists. Replace it?")) return;
+  await saveProject("movie", true);
+  const job = await api("/api/movie/run", Object.assign(moviePayload(), { overwrite: mv.plan.exists }));
+  toast(`Started: ${job.title} - see Jobs`);
+  watchJob(job.id);
+}
+
+// ================================================================= JOBS
+const watchers = new Map();
+function watchJob(id, onDone) { watchers.set(id, onDone || null); pollJobs(); }
+
+async function pollJobs() {
+  const jobs = await api("/api/jobs").catch(() => []);
+  const active = jobs.filter((j) => j.status === "running" || j.status === "queued").length;
+  const badge = $("#jobs-badge");
+  badge.textContent = active; badge.classList.toggle("hidden", !active);
+  for (const j of jobs) {
+    if (watchers.has(j.id) && !["running", "queued"].includes(j.status)) {
+      const cb = watchers.get(j.id); watchers.delete(j.id);
+      toast(`${j.title}: ${j.status}`, j.status === "failed");
+      cb?.(j);
+    }
+  }
+  if (currentTab() === "jobs") renderJobs(jobs);
+  clearTimeout(pollJobs._t);
+  pollJobs._t = setTimeout(pollJobs, active || currentTab() === "jobs" ? 1500 : 6000);
+}
+
+function renderJobs(jobs) {
+  const root = $("#tab-jobs");
+  const open = new Set([...root.querySelectorAll("details[open]")].map((d) => d.dataset.id));
+  root.replaceChildren(h("div", { class: "panel" }, h("h2", {}, "Jobs"),
+    jobs.length ? null : h("p", { class: "dim" }, "Nothing has run yet."),
+    ...jobs.map((j) => {
+      const det = h("details", { "data-id": String(j.id) }, h("summary", {}, "Log"), h("pre", { class: "log" }, "…"));
+      if (open.has(String(j.id))) det.open = true;
+      det.addEventListener("toggle", () => { if (det.open) api(`/api/job?id=${j.id}`).then((d) => { det.lastChild.textContent = d.log.join("\n"); }); });
+      if (det.open) api(`/api/job?id=${j.id}`).then((d) => { det.lastChild.textContent = d.log.join("\n"); });
+      return h("div", { class: "job" },
+        h("div", { class: "row" }, h("b", {}, j.title), h("span", { class: j.status === "failed" ? "bad" : j.status === "done" ? "ok" : "dim" }, j.status),
+          h("span", { class: "spacer" }), j.stage ? h("span", { class: "dim" }, j.stage) : null,
+          ["running", "queued"].includes(j.status) ? h("button", { class: "small danger", onclick: () => api("/api/jobs/cancel", { id: j.id }).then(pollJobs) }, "Cancel") : null),
+        h("div", { class: "bar" + (j.status === "running" && j.progress === null ? " indet" : "") },
+          h("div", { style: `width:${((j.progress ?? 0) * 100).toFixed(1)}%` })),
+        h("div", { class: "dim mono" }, j.last), det);
+    })));
+}
+
+// ================================================================= SETTINGS
+async function renderSettings() {
+  const s = await api("/api/settings");
+  const st = await api("/api/status");
+  state.settings = s;
+  const f = {};
+  const field = (key, el) => { f[key] = el; return el; };
+  $("#tab-settings").replaceChildren(h("div", { class: "panel" }, h("h2", {}, "Settings"),
+    h("div", { class: "form-grid" },
+      h("span", {}, "Folders I may open"), field("roots", h("textarea", {}, s.roots.join("\n"))),
+      h("span", {}, "TV library folder"), field("tv_library", h("input", { type: "text", value: s.tv_library, placeholder: "/media/TV Shows" })),
+      h("span", {}, "Movie library folder"), field("movie_library", h("input", { type: "text", value: s.movie_library, placeholder: "/media/Movies" })),
+      h("span", {}, "Audio languages"), field("audio_languages", h("input", { type: "text", value: s.audio_languages.join(", ") })),
+      h("span", {}, "Subtitle languages"), field("subtitle_languages", h("input", { type: "text", value: s.subtitle_languages.join(", ") })),
+      h("span", {}, "After writing an episode"), field("after_success", h("select", {},
+        h("option", { value: "keep", selected: s.after_success === "keep" }, "Leave the original title where it is"),
+        h("option", { value: "move", selected: s.after_success === "move" }, "Move the original into a _processed folder"))),
+      h("span", {}, "SD preset"), field("preset_sd", h("input", { type: "text", value: s.preset_sd })),
+      h("span", {}, "HD preset"), field("preset_hd", h("input", { type: "text", value: s.preset_hd })),
+      h("span", {}, "Fake widescreen preset"), field("preset_fakewide", h("input", { type: "text", value: s.preset_fakewide }))),
+    h("div", { class: "row", style: "margin-top:12px" },
+      h("button", { class: "primary", onclick: () => guard(async () => {
+        const list = (v) => v.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
+        state.settings = await api("/api/settings", {
+          roots: list(f.roots.value), tv_library: f.tv_library.value.trim(), movie_library: f.movie_library.value.trim(),
+          audio_languages: list(f.audio_languages.value), subtitle_languages: list(f.subtitle_languages.value),
+          after_success: f.after_success.value, preset_sd: f.preset_sd.value.trim(), preset_hd: f.preset_hd.value.trim(),
+          preset_fakewide: f.preset_fakewide.value.trim(),
+        });
+        toast("Settings saved");
+      }) }, "Save settings")),
+    h("h3", { style: "font-size:13px;margin-top:18px" }, "Tools found"),
+    h("div", {}, ...Object.entries(st.tools).map(([k, v]) => h("span", { class: v ? "ok" : "bad", style: "margin-right:14px" }, `${v ? "✔" : "✘"} ${k}`))),
+    st.tools.mkvmerge ? null : h("p", { class: "problems" }, "MKVToolNix isn't installed: DVD subtitles and lossless cuts need it.")));
+}
+
+// ================================================================= tabs / boot
+function currentTab() { return $("#tabs button.active")?.dataset.tab; }
+
+function showTab(tab) {
+  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("hidden", s.id !== `tab-${tab}`));
+  if (tab === "tv") renderTv();
+  if (tab === "movie") renderMovie();
+  if (tab === "jobs") pollJobs();
+  if (tab === "settings") guard(renderSettings);
+  renderProjectBar();
+  location.hash = tab;
+}
+
+document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") $("#modal").classList.add("hidden");
+});
+
+(async function boot() {
+  state.settings = await api("/api/settings").catch(() => null);
+  showTab((location.hash || "#tv").slice(1));
+  pollJobs();
+})();

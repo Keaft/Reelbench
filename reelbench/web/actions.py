@@ -1,0 +1,362 @@
+"""What the web UI's buttons actually do. Kept separate from HTTP plumbing."""
+
+import shutil
+from functools import lru_cache
+from pathlib import Path
+
+from .. import crop as crop_mod, episodes as ep_mod, joincut, probe, profile as profile_mod
+from .. import render, tracks
+from ..timecode import fmt
+from ..timeline import Range
+
+MEDIA_EXT = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".mpg", ".mpeg", ".wmv"}
+
+
+class Forbidden(Exception):
+    pass
+
+
+class App:
+    def __init__(self, store, jobs, lookup):
+        self.store = store
+        self.jobs = jobs
+        self.lookup = lookup
+
+    # ------------------------------------------------------------------
+    # Paths
+    # ------------------------------------------------------------------
+    def allowed_roots(self):
+        s = self.store.settings()
+        roots = [r for r in s["roots"] if r]
+        roots += [x for x in (s["tv_library"], s["movie_library"]) if x]
+        return [Path(r).expanduser().resolve() for r in roots]
+
+    def check(self, path):
+        p = Path(path).expanduser().resolve()
+        for root in self.allowed_roots():
+            if p == root or root in p.parents:
+                return p
+        raise Forbidden(f"{p} is outside the folders allowed in Settings.")
+
+    def browse(self, path=None):
+        if not path:
+            return {"path": None, "parent": None,
+                    "dirs": [{"name": str(r), "path": str(r)} for r in self.allowed_roots()],
+                    "files": []}
+        p = self.check(path)
+        dirs, files = [], []
+        for child in sorted(p.iterdir(), key=lambda c: c.name.lower()):
+            if child.name.startswith("."):
+                continue
+            if child.is_dir():
+                dirs.append({"name": child.name, "path": str(child)})
+            elif child.suffix.lower() in MEDIA_EXT:
+                files.append({"name": child.name, "path": str(child),
+                              "size": child.stat().st_size})
+        parent = str(p.parent)
+        try:
+            self.check(parent)
+        except Forbidden:
+            parent = ""
+        return {"path": str(p), "parent": parent, "dirs": dirs, "files": files}
+
+    # ------------------------------------------------------------------
+    # Probing
+    # ------------------------------------------------------------------
+    @lru_cache(maxsize=256)
+    def _info(self, path, mtime):
+        return probe.media_info(path)
+
+    def info(self, path):
+        p = self.check(path)
+        return self._info(str(p), p.stat().st_mtime)
+
+    def probe(self, path):
+        info = self.info(path)
+        s = self.store.settings()
+        plan = tracks.default_plan(info.tracks, s["audio_languages"], s["subtitle_languages"])
+        return {
+            "path": str(info.path), "name": info.path.name, "duration": info.duration,
+            "size": info.path.stat().st_size,
+            "chapters": [{"time": c.time, "title": c.title} for c in info.chapters],
+            "plan": plan, "signature": tracks.layout_signature(plan),
+            "video": next(({"width": t.width, "height": t.height} for t in info.tracks
+                           if t.type == "video"), {}),
+        }
+
+    # ------------------------------------------------------------------
+    # TV
+    # ------------------------------------------------------------------
+    def tv_files(self, paths):
+        out = []
+        for p in paths:
+            pp = self.check(p)
+            if pp.is_dir():
+                kids = sorted((c for c in pp.iterdir() if c.suffix.lower() in MEDIA_EXT),
+                              key=lambda c: _natural(c.name))
+                out += [self.probe(str(c)) for c in kids]
+            else:
+                out.append(self.probe(str(pp)))
+        return out
+
+    def tv_episodes(self, show_id):
+        show = self.lookup.show(show_id)
+        eps = self.lookup.episodes(show_id)
+        used = self.store.used_episodes(int(show_id))
+        return {"show": show, "episodes": eps, "used": {str(k): v for k, v in used.items()}}
+
+    def tv_suggest(self, files, show_id, start_id=None):
+        eps = self.lookup.episodes(show_id)
+        used = self.store.used_episodes(int(show_id))
+        files = [{"path": f["path"], "duration": f["duration"]} for f in files]
+        return ep_mod.suggest(files, eps, used_ids=set(used), start_id=start_id)
+
+    def tv_preview(self, data):
+        s = self.store.settings()
+        show = data["show"]
+        eps = {e["id"]: e for e in self.lookup.episodes(show["id"])}
+        assignments = data.get("assignments", {})
+        problems = ep_mod.validate(assignments, list(eps.values()))
+        used = self.store.used_episodes(int(show["id"]))
+        rows = []
+        lib = Path(s["tv_library"]).expanduser() if s["tv_library"] else None
+        for f in data["files"]:
+            a = assignments.get(f["path"], {})
+            ids = [i for i in a.get("episodes", []) if i in eps]
+            row = {"path": f["path"], "name": Path(f["path"]).name, "skip": not ids}
+            if ids:
+                chosen = [eps[i] for i in ids]
+                rel = ep_mod.episode_relpath(show["name"], show.get("year"), chosen)
+                row["rel"] = rel
+                row["title"] = ep_mod.episode_title(chosen)
+                row["dest"] = str(lib / rel) if lib else None
+                row["exists"] = bool(lib and (lib / rel).exists())
+                row["already_done"] = [i for i in ids if i in used]
+            plan = (data.get("plans") or {}).get(f["path"])
+            row["tracks"] = tracks.summary(plan) if plan else ""
+            rows.append(row)
+        if not lib:
+            problems.insert(0, {"path": "", "msg": "Set the TV library folder in Settings first."})
+        dests = [r["rel"] for r in rows if r.get("rel")]
+        for d in {d for d in dests if dests.count(d) > 1}:
+            problems.append({"path": "", "msg": f"Two files would both become {d}"})
+        return {"rows": rows, "problems": problems}
+
+    def tv_apply(self, data, overwrite=False):
+        preview = self.tv_preview(data)
+        blocking = [p for p in preview["problems"]]
+        if blocking:
+            raise ValueError("; ".join(p["msg"] for p in blocking))
+        s = self.store.settings()
+        show = data["show"]
+        plans = data.get("plans") or {}
+        todo = [r for r in preview["rows"] if not r["skip"]]
+        assignments = data["assignments"]
+        project_id = data.get("project_id")
+
+        def run(job):
+            items = []
+            for n, row in enumerate(todo):
+                if job.cancel_event.is_set():
+                    break
+                src, dest = Path(row["path"]), Path(row["dest"])
+                item = {"src": str(src), "dest": str(dest), "episodes": assignments[row["path"]]["episodes"],
+                        "ok": False}
+                job.set(n / len(todo), f"{n + 1}/{len(todo)}: {dest.name}")
+                job.log(f"{src.name} -> {row['rel']}")
+                try:
+                    if dest.exists() and not overwrite:
+                        raise FileExistsError(f"{dest} already exists")
+                    info = probe.media_info(src)
+                    plan = plans.get(row["path"]) or tracks.default_plan(
+                        info.tracks, s["audio_languages"], s["subtitle_languages"])
+                    tracks.remux(src, plan, dest, title=row["title"], track_list=info.tracks,
+                                 progress=lambda f: job.set((n + f) / len(todo)))
+                    item["ok"] = True
+                    if s["after_success"] == "move":
+                        done_dir = src.parent / "_processed"
+                        done_dir.mkdir(exist_ok=True)
+                        moved = done_dir / src.name
+                        shutil.move(str(src), str(moved))
+                        item["moved_to"] = str(moved)
+                except Exception as e:  # noqa: BLE001
+                    item["error"] = str(e)
+                    job.log(f"  ERROR: {e}")
+                items.append(item)
+            hid = self.store.add_history(project_id, "tv", {"show": show, "items": items},
+                                         show_id=int(show["id"]))
+            ok = sum(1 for i in items if i["ok"])
+            job.log(f"Finished: {ok} of {len(todo)} episodes written.")
+            return {"history_id": hid, "ok": ok, "failed": len(items) - ok}
+
+        return self.jobs.submit(f"TV: {show['name']} ({len(todo)} episodes)", run)
+
+    def undo(self, history_id):
+        h = self.store.history_entry(history_id)
+        if not h or h["undone"]:
+            raise ValueError("Nothing to undo.")
+        log = []
+        for item in h["data"].get("items", []):
+            if not item.get("ok"):
+                continue
+            dest = Path(item["dest"])
+            if dest.exists():
+                dest.unlink()
+                log.append(f"Removed {dest.name}")
+                for folder in (dest.parent, dest.parent.parent):
+                    try:
+                        folder.rmdir()  # only if empty
+                    except OSError:
+                        break
+            if item.get("moved_to") and Path(item["moved_to"]).exists():
+                shutil.move(item["moved_to"], item["src"])
+                log.append(f"Restored {Path(item['src']).name}")
+        self.store.mark_undone(history_id)
+        return log
+
+    # ------------------------------------------------------------------
+    # Movies
+    # ------------------------------------------------------------------
+    @lru_cache(maxsize=64)
+    def _crop(self, path, mtime, w, h):
+        info = probe.media_info(path)
+        return crop_mod.detect(info.path, info.duration, w, h)
+
+    def movie_output(self, data):
+        if data.get("output"):
+            return Path(data["output"])
+        name = ep_mod.clean_name(data.get("title") or Path(data["inputs"][0]).stem)
+        if data.get("year"):
+            name += f" ({data['year']})"
+        s = self.store.settings()
+        lib = Path(s["movie_library"]).expanduser() if s["movie_library"] else \
+            Path(data["inputs"][0]).parent.parent
+        return lib / name / f"{name}.mkv"
+
+    def _movie_job(self, data):
+        inputs = [self.check(p) for p in data["inputs"]]
+        out = self.movie_output(data)
+        job = joincut.Job(inputs=inputs, output=out)
+        job.removes = [(None, float(c["start"]), float(c["end"])) for c in data.get("cuts", [])
+                       if float(c["end"]) > float(c["start"])]
+        job.title = out.stem
+        return job
+
+    def _profile(self, data, first_info):
+        s = self.store.settings()
+        preset = data.get("preset")
+        if not preset:
+            v = next((t for t in first_info.tracks if t.type == "video"), None)
+            preset = s["preset_hd"] if v and v.height >= 720 else s["preset_sd"]
+        prof = profile_mod.from_handbrake(preset)
+        if data.get("speed"):
+            prof.speed = data["speed"]
+        prof.audio_languages = s["audio_languages"]
+        prof.subtitle_languages = s["subtitle_languages"]
+        return prof, preset
+
+    def _crop_arg(self, data, prof, info):
+        mode = data.get("crop") or "preset"
+        if mode == "preset":
+            mode = prof.crop_mode
+        if mode == "auto":
+            v = next(t for t in info.tracks if t.type == "video")
+            w, h = v.width, v.height
+            if not (w and h):
+                vv = next(t for t in probe._tracks_ffprobe(info.path) if t.type == "video")
+                w, h = vv.width, vv.height
+            box = self._crop(str(info.path), info.path.stat().st_mtime, w, h)
+            if not box:
+                return "none"
+            cw, ch, x, y = box
+            return f"{y}:{h - ch - y}:{x}:{w - cw - x}"
+        if mode == "custom":
+            return "custom"
+        return mode
+
+    def movie_plan(self, data):
+        job = self._movie_job(data)
+        first = self.info(str(job.inputs[0]))
+        mode = data.get("mode", "render")
+        if mode == "render":
+            prof, preset = self._profile(data, first)
+            job.track_plan = data.get("track_plan") or render.default_source_plan(first, prof)
+            crop_arg = self._crop_arg(data, prof, first)
+            rp = render.build(job, prof, crop_arg=crop_arg, log=lambda *_: None,
+                              audio_outputs=data.get("audio_outputs"))
+            base = rp.base
+            all_outputs = data.get("audio_outputs") or render.default_audio_outputs(
+                [t for t in first.tracks if t.type == "audio"
+                 and any(s["id"] == t.id and s["keep"] for s in job.track_plan["tracks"])], prof)
+            text = render.describe(rp)
+            extra = {"preset": preset, "profile": prof.describe(), "crop": rp.crop,
+                     "crop_arg": crop_arg, "audio_outputs": all_outputs,
+                     "source_size": rp.source_size}
+        else:
+            s = self.store.settings()
+            job.track_plan = data.get("track_plan") or tracks.default_plan(
+                first.tracks, s["audio_languages"], s["subtitle_languages"])
+            base = joincut.build_plan(job)
+            text = joincut.describe(base)
+            extra = {}
+        return {
+            "text": text, "output": str(job.output),
+            "exists": job.output.exists(),
+            "joined": {"offsets": base.joined.offsets, "durations": base.joined.durations,
+                       "total": base.joined.total},
+            "out_duration": base.out_duration,
+            "keeps": [[r.start, r.end] for r in base.keeps],
+            "removes": [[r.start, r.end] for r in base.removes],
+            "chapters_in": [{"time": c.time, "title": c.title} for c in base.chapters_in],
+            "chapters_out": [{"time": c.time, "title": c.title, "moved": c.moved,
+                              "from": c.origin} for c in base.chapters_out],
+            "track_plan": job.track_plan,
+            "warnings": base.warnings,
+            "mode": mode,
+            **extra,
+        }
+
+    def movie_run(self, data, overwrite=False):
+        job = self._movie_job(data)
+        first = self.info(str(job.inputs[0]))
+        mode = data.get("mode", "render")
+        if job.output.exists() and not overwrite:
+            raise FileExistsError(f"{job.output} already exists.")
+
+        if mode == "render":
+            prof, _ = self._profile(data, first)
+            job.track_plan = data.get("track_plan") or render.default_source_plan(first, prof)
+            crop_arg = self._crop_arg(data, prof, first)
+            rp = render.build(job, prof, crop_arg=crop_arg, log=lambda *_: None,
+                              audio_outputs=data.get("audio_outputs"))
+
+            def run(j):
+                j.log(render.describe(rp))
+                render.execute(rp, overwrite=overwrite, log=j.log,
+                               progress=lambda f, st: j.set(f, st), cancel=j.cancel_event)
+                return {"output": str(job.output)}
+        else:
+            s = self.store.settings()
+            job.track_plan = data.get("track_plan") or tracks.default_plan(
+                first.tracks, s["audio_languages"], s["subtitle_languages"])
+            plan = joincut.build_plan(job)
+
+            def run(j):
+                j.log(joincut.describe(plan))
+                j.set(None, "mkvmerge")
+                joincut.execute(plan, overwrite=overwrite, log=j.log)
+                return {"output": str(job.output)}
+
+        return self.jobs.submit(f"Movie: {job.output.stem} ({mode})", run)
+
+
+def _natural(name):
+    import re
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", name)]
+
+
+def summarize_cuts(removes):
+    return ", ".join(f"{fmt(a)}-{fmt(b)}" for a, b in removes)
+
+
+__all__ = ["App", "Forbidden", "Range"]
