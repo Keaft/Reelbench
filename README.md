@@ -49,6 +49,18 @@ without a written agreement from TMDB. Cached TMDB data expires after 30 days (S
 Place TMDB's official logo (from their brand assets page) at `reelbench/web/static/tmdb-logo.svg`
 and it will show in the footer.
 
+## Start it
+
+```
+./run.sh                 # Linux, macOS, NixOS: starts the web app and opens your browser
+./run.sh --port 9000     # options go to "serve"; other commands work too: ./run.sh scan <folder>
+run.bat                  # Windows
+```
+
+`run.sh` checks for Python 3.10+, ffmpeg and mkvmerge. If something is missing and Nix is installed
+(NixOS included) it fetches them into a temporary shell, so nothing is installed globally; otherwise it
+tells you what to install. Reelbench itself has no Python dependencies.
+
 ## Quick start: the web app
 
 ```
