@@ -52,6 +52,26 @@ def make_handler(app):
     def _movie_search(q, h):
         return app.movie_search(q.get("q", ""), q.get("year"), q.get("source"))
 
+    @get("/api/library")
+    def _library(q, h):
+        return app.library(q.get("path"))
+
+    @post("/api/library/classify")
+    def _classify(b, h):
+        return app.classify(b)
+
+    @get("/api/library/organize/preview")
+    def _org_preview(q, h):
+        return app.organize_preview()
+
+    @post("/api/library/organize/apply")
+    def _org_apply(b, h):
+        return app.organize_apply()
+
+    @get("/api/media/summary")
+    def _summary(q, h):
+        return app.media_summary(q["path"])
+
     @get("/api/scan")
     def _scan(q, h):
         return app.scan(q["path"])

@@ -136,3 +136,17 @@ label.inline { display: inline-flex; gap: 6px; align-items: center; }
 
 #attrib { display: flex; gap: 10px; align-items: center; justify-content: center; color: var(--dim); font-size: 11px; padding: 14px 10px 20px; }
 #attrib img { opacity: .85; }
+
+/* inbox: simple lists */
+.tlist { display: flex; flex-direction: column; gap: 2px; }
+.trow { border: 1px solid var(--line); border-radius: 6px; }
+.thead { display: flex; gap: 10px; padding: 8px 10px; cursor: pointer; align-items: center; }
+.thead:hover { background: rgba(255,255,255,.04); }
+.tbody { padding: 8px 12px 12px 30px; border-top: 1px solid var(--line); }
+.frow { display: flex; gap: 10px; align-items: center; padding: 4px 0; }
+.frow.off { opacity: .6; }
+.chev { cursor: pointer; width: 14px; color: var(--dim); }
+.fdet { margin: 2px 0 8px 54px; padding: 6px 10px; border-left: 2px solid var(--line); font-size: 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 16px; }
+.link { cursor: pointer; text-decoration: underline; margin-right: 12px; }
+.notice { border-color: var(--accent2); }
+.empty { text-align: center; padding: 40px 12px; }

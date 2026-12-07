@@ -1387,22 +1387,42 @@ async function renderSettings() {
 }
 
 
-// ================================================================= inbox (scan rip folders)
-state.inbox = { path: "", groups: null, sel: {}, names: {} };
+// ================================================================= inbox (watched folder)
+state.inbox = { data: null, open: new Set(), openFiles: new Set(), summaries: {}, filter: "", extras: new Set(),
+                names: {}, sel: {}, wizard: null, preview: null, lastUndo: null, timer: null };
 const bareTitle = (t) => t.replace(/\s*\(.*$/, "").trim();
-function inboxName(g) { return state.inbox.names[g.title + g.year] ||= { title: bareTitle(g.title), year: g.year ? String(g.year) : "" }; }
+const gb = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`;
+const dur = (t) => { t = Math.round(t); const hh = Math.floor(t / 3600), mm = Math.floor(t / 60) % 60; return hh ? `${hh}h ${String(mm).padStart(2, "0")}m` : `${mm}m ${String(t % 60).padStart(2, "0")}s`; };
+function inboxName(g) { return state.inbox.names[g.key] ||= { title: bareTitle(g.title), year: g.year ? String(g.year) : "" }; }
+const inboxPaths = (g) => state.inbox.sel[g.key] || [];
+const isSource = (f) => f.role === "rip" || f.role === "main";
 
-function inboxPaths(g) { return (state.inbox.sel[g.title + g.year] || []); }
+async function loadLibrary(path, { quiet = false } = {}) {
+  const ib = state.inbox;
+  const d = await api(`/api/library?${qs(path ? { path } : {})}`);
+  if (!quiet || !ib.data || ib.data.sig !== d.sig || ib.data.root !== d.root) {
+    for (const g of d.groups) if (!(g.key in ib.sel)) ib.sel[g.key] = [...g.candidates];
+    ib.data = d;
+    if (state.settings) state.settings.inbox = d.root;
+    return true;
+  }
+  return false;
+}
 
-async function runScan() {
-  const path = $("#inbox-path").value.trim();
-  if (!path) return;
-  toast("Scanning…");
-  const r = await api(`/api/scan?${qs({ path })}`);
-  state.inbox.path = r.path; state.inbox.groups = r.groups; state.inbox.sel = {}; state.inbox.names = {};
-  // pre-select the suggested candidates
-  for (const g of r.groups) state.inbox.sel[g.title + g.year] = g.kind === "movie" ? [...g.candidates] : [...g.candidates];
+async function chooseWatch() {
+  const p = await pickFiles({ title: "Choose the folder to watch", folders: true, multi: false });
+  if (!p || !p[0]) return;
+  state.inbox.data = null; state.inbox.sel = {};
+  await loadLibrary(p[0]);
   renderInbox();
+}
+
+function startInboxTimer() {
+  clearInterval(state.inbox.timer);
+  state.inbox.timer = setInterval(async () => {
+    if (currentTab() !== "inbox" || !state.inbox.data?.root || state.inbox.wizard || document.activeElement?.tagName === "INPUT") return;
+    try { if (await loadLibrary(null, { quiet: true })) renderInbox(); } catch (_) { /* folder may be offline */ }
+  }, 20000);
 }
 
 async function sendToMovie(g) {
@@ -1410,8 +1430,7 @@ async function sendToMovie(g) {
   if (!paths.length) return toast("Tick the disc files first.", true);
   const mv = newMovie();
   const nm = inboxName(g);
-  mv.title = nm.title;
-  mv.year = nm.year;
+  mv.title = nm.title; mv.year = nm.year;
   for (const p of paths) mv.inputs.push(await api(`/api/probe?${qs({ path: p })}`));
   state.movie = mv;
   showTab("movie");
@@ -1422,8 +1441,7 @@ async function sendToTv(g) {
   if (!paths.length) return toast("Tick the episode files first.", true);
   toast("Reading files…");
   const tv = newTv();
-  tv.name = inboxName(g).title;
-  tv.query = tv.name;
+  tv.name = inboxName(g).title; tv.query = tv.name;
   tv.files = await api("/api/tv/files", { paths });
   if (tv.files.length) tv.sel = tv.files[0].path;
   state.tv = tv;
@@ -1432,54 +1450,174 @@ async function sendToTv(g) {
 
 function renderInbox() {
   const root = $("#tab-inbox");
-  const ib = state.inbox;
-  const gs = ib.groups;
-  root.replaceChildren(
+  const ib = state.inbox, d = ib.data;
+  if (ib.wizard) return renderWizard(root);
+  if (!d || !d.root) {
+    root.replaceChildren(h("div", { class: "panel empty" },
+      h("h2", {}, "Choose a folder to watch"),
+      h("p", { class: "dim" }, "Pick the folder where ARM puts your rips. Reelbench lists your movies and shows from it and never changes anything unless you ask."),
+      h("button", { class: "primary", onclick: () => guard(chooseWatch) }, "Choose folder…")));
+    return;
+  }
+  const f = ib.filter.trim().toLowerCase();
+  const match = (g) => !f || g.title.toLowerCase().includes(f);
+  const sorted = d.groups.filter((g) => g.kind === "movie" || g.kind === "show");
+  const unsorted = d.groups.filter((g) => g.kind !== "movie" && g.kind !== "show");
+  const movies = sorted.filter((g) => g.kind === "movie" && match(g));
+  const shows = sorted.filter((g) => g.kind === "show" && match(g));
+
+  root.replaceChildren(...[
     h("div", { class: "panel" },
-      h("h2", {}, "Scan a rip folder"),
-      h("p", { class: "dim" }, "Point this at the folder that holds your Movies and Shows folders. Folders for the same disc set, ARM's timestamp copies, extras and earlier edits are grouped for you; nothing is moved or changed."),
       h("div", { class: "row" },
-        h("input", { id: "inbox-path", type: "text", style: "flex:1", value: ib.path || state.settings?.inbox || "", placeholder: "/path/to/Media Processing" }),
-        h("button", { class: "small", onclick: () => guard(async () => { const p = await pickFiles({ title: "Choose the rip folder", folders: true, multi: false }); if (p && p[0]) { $("#inbox-path").value = p[0]; } }) }, "Browse…"),
-        h("button", { class: "primary", onclick: () => guard(runScan) }, "Scan"))),
-    gs === null ? null : h("p", { class: "dim" }, `${gs.length} titles found`),
-    ...(gs || []).map((g) => groupCard(g)));
+        h("span", { class: "dim" }, "Watching"), h("b", { class: "mono grow" }, d.root),
+        h("button", { class: "small", onclick: () => guard(async () => { await loadLibrary(null); renderInbox(); toast("Rescanned"); }) }, "Rescan"),
+        h("button", { class: "small", onclick: () => guard(chooseWatch) }, "Change…"))),
+    ib.lastUndo ? h("div", { class: "panel notice" }, h("div", { class: "row" },
+      h("span", { class: "grow" }, "Folders were tidied."),
+      h("button", { class: "small", onclick: () => guard(async () => {
+        const r = await api("/api/undo", { id: ib.lastUndo }); ib.lastUndo = null;
+        await loadLibrary(null); renderInbox(); toast(r.log.join("; ") || "Undone");
+      }) }, "Undo"),
+      h("button", { class: "small", onclick: () => { ib.lastUndo = null; renderInbox(); } }, "Dismiss"))) : null,
+    unsorted.length || d.containers.some((c) => c.kind == null && c.videos) ? h("div", { class: "panel notice" },
+      h("div", { class: "row" },
+        h("span", { class: "grow" }, `${unsorted.length} title${unsorted.length === 1 ? "" : "s"} aren't sorted into movies or shows yet.`),
+        h("button", { class: "primary", onclick: () => { ib.wizard = { step: 1 }; renderInbox(); } }, "Sort them…"))) : null,
+    h("div", { class: "row", style: "margin-bottom:10px" },
+      h("input", { type: "text", class: "grow", placeholder: "Filter…", value: ib.filter,
+        oninput: (e) => { ib.filter = e.target.value; const pos = e.target.selectionStart; renderInbox(); const i = $("#tab-inbox input[placeholder='Filter…']"); i.focus(); i.setSelectionRange(pos, pos); } })),
+    section("Movies", movies), section("Shows", shows),
+    sorted.length ? null : h("p", { class: "dim" }, "Nothing sorted yet.")].filter(Boolean));
 }
 
-function groupCard(g) {
-  const key = g.title + g.year;
-  const sel = new Set(state.inbox.sel[key] || []);
-  const toggle = (p, on) => { on ? sel.add(p) : sel.delete(p); state.inbox.sel[key] = [...sel]; };
-  const rows = [];
-  for (const fo of g.folders) {
-    rows.push(h("tr", {}, h("td", { colspan: 5, class: "dim mono" }, fo.name + "/")));
-    for (const f of fo.files) {
-      const src = f.role === "rip" || f.role === "main";
-      rows.push(h("tr", { class: src ? "" : "off" },
-        h("td", { class: "narrow" }, h("input", { type: "checkbox", checked: sel.has(f.path), onchange: (e) => toggle(f.path, e.target.checked) })),
-        h("td", { class: "mono" }, base(f.path)),
-        h("td", { class: "narrow" }, f.role + (f.disc_tag ? ` · ${f.disc_tag}` : "")),
-        h("td", { class: "narrow" }, `${(f.size / 1e9).toFixed(2)} GB`),
-        h("td", { class: "dim" }, f.note || "")));
-    }
-  }
-  const nm = inboxName(g);
-  const nameRow = h("div", { class: "row", style: "margin-bottom:8px" },
-    h("span", { class: "dim" }, "Name"),
-    h("input", { type: "text", class: "grow", value: nm.title, onchange: (e) => { nm.title = e.target.value.trim(); } }),
-    h("input", { type: "text", style: "width:70px", value: nm.year, placeholder: "Year", onchange: (e) => { nm.year = e.target.value.trim(); } }),
-    h("button", { class: "small", onclick: () => guard(async () => {
-      const r = await lookupName(nm.title, nm.year, { what: g.kind === "show" ? "show" : "movie" });
-      if (r) { nm.title = r.title; nm.year = r.year; renderInbox(); }
-    }) }, "Look up…"));
+function section(label, list) {
   return h("div", { class: "panel" },
-    h("h2", {}, `${g.title}`, h("span", { class: "badge" }, g.kind),
-      h("span", { class: "spacer" }),
-      h("button", { class: "small", onclick: () => guard(() => sendToMovie(g)) }, "Send to Movie"),
-      h("button", { class: "small", onclick: () => guard(() => sendToTv(g)) }, "Send to TV")),
-    nameRow,
-    ...g.hints.map((t) => h("p", { class: "dim" }, "• " + t)),
-    h("table", { class: "grid" }, ...rows));
+    h("h2", {}, label, h("span", { class: "badge" }, String(list.length))),
+    list.length ? h("div", { class: "tlist" }, ...list.map(titleRow)) : h("p", { class: "dim" }, "None."));
+}
+
+function titleRow(g) {
+  const ib = state.inbox, open = ib.open.has(g.key);
+  const toggle = () => { open ? ib.open.delete(g.key) : ib.open.add(g.key); renderInbox(); };
+  const discs = g.candidates.length;
+  return h("div", { class: "trow" },
+    h("div", { class: "thead", onclick: toggle },
+      h("span", { class: "chev" }, open ? "▾" : "▸"),
+      h("span", { class: "grow" }, g.title),
+      h("span", { class: "dim" }, `${discs} ${g.kind === "show" ? (discs === 1 ? "file" : "files") : (discs === 1 ? "file" : "discs")} · ${gb(g.total_size)}`)),
+    open ? titleBody(g) : null);
+}
+
+function titleBody(g) {
+  const ib = state.inbox;
+  const sel = new Set(ib.sel[g.key] || []);
+  const toggleSel = (p, on) => { on ? sel.add(p) : sel.delete(p); ib.sel[g.key] = [...sel]; };
+  const nm = inboxName(g);
+  const showAll = ib.extras.has(g.key);
+  const all = g.folders.flatMap((fo) => fo.files.map((f) => ({ ...f, folder: fo.name })));
+  const main = all.filter(isSource), other = all.filter((f) => !isSource(f));
+  const fileRow = (f) => {
+    const ob = ib.openFiles.has(f.path);
+    const row = h("div", { class: "frow" + (isSource(f) ? "" : " off") },
+      h("input", { type: "checkbox", checked: sel.has(f.path), onchange: (e) => toggleSel(f.path, e.target.checked) }),
+      h("span", { class: "chev", onclick: () => guard(async () => {
+        if (ob) ib.openFiles.delete(f.path); else { ib.openFiles.add(f.path); renderInbox(); await loadSummary(f.path); }
+        renderInbox();
+      }) }, ob ? "▾" : "▸"),
+      h("span", { class: "mono grow", title: f.path }, base(f.path)),
+      h("span", { class: "dim" }, f.role + (f.disc_tag ? ` · ${f.disc_tag}` : "")),
+      h("span", { class: "dim" }, gb(f.size)));
+    return h("div", {}, row, ob ? fileDetails(f) : null);
+  };
+  return h("div", { class: "tbody" },
+    h("div", { class: "row", style: "margin-bottom:8px" },
+      h("input", { type: "text", class: "grow", value: nm.title, onchange: (e) => { nm.title = e.target.value.trim(); } }),
+      h("input", { type: "text", style: "width:70px", value: nm.year, placeholder: "Year", onchange: (e) => { nm.year = e.target.value.trim(); } }),
+      h("button", { class: "small", onclick: () => guard(async () => {
+        const r = await lookupName(nm.title, nm.year, { what: g.kind === "show" ? "show" : "movie" });
+        if (r) { nm.title = r.title; nm.year = r.year; renderInbox(); }
+      }) }, "Look up…"),
+      g.kind === "show"
+        ? h("button", { class: "primary small", onclick: () => guard(() => sendToTv(g)) }, "Open in TV")
+        : h("button", { class: "primary small", onclick: () => guard(() => sendToMovie(g)) }, "Open in Movie editor")),
+    ...main.map(fileRow),
+    other.length ? h("a", { class: "dim link", onclick: () => { showAll ? ib.extras.delete(g.key) : ib.extras.add(g.key); renderInbox(); } },
+      (showAll ? "Hide" : "Show") + ` extras and earlier edits (${other.length})`) : null,
+    ...(showAll ? other.map(fileRow) : []),
+    g.hints.length ? h("details", {}, h("summary", {}, "Notes"), ...g.hints.map((t) => h("p", { class: "dim" }, "• " + t))) : null,
+    h("div", { class: "row" },
+      h("span", { class: "grow" }),
+      h("a", { class: "dim link", onclick: () => guard(async () => { await api("/api/library/classify", { key: g.key, kind: g.kind === "movie" ? "show" : "movie" }); await loadLibrary(null); renderInbox(); }) },
+        g.kind === "movie" ? "This is a show" : "This is a movie"),
+      h("a", { class: "dim link", onclick: () => guard(async () => { await api("/api/library/classify", { key: g.key, kind: "ignore" }); await loadLibrary(null); renderInbox(); }) }, "Hide from list")));
+}
+
+async function loadSummary(path) {
+  if (state.inbox.summaries[path]) return;
+  try { state.inbox.summaries[path] = await api(`/api/media/summary?${qs({ path })}`); }
+  catch (e) { state.inbox.summaries[path] = { error: String(e.message || e) }; }
+}
+
+function fileDetails(f) {
+  const s = state.inbox.summaries[f.path];
+  if (!s) return h("div", { class: "fdet dim" }, "Reading file…");
+  if (s.error) return h("div", { class: "fdet bad" }, s.error);
+  const kv = (k, v) => h("div", {}, h("span", { class: "dim" }, k + " "), v);
+  return h("div", { class: "fdet" },
+    kv("Length", dur(s.duration)), kv("Size", gb(s.size)),
+    kv("Picture", `${s.resolution} ${s.video}`),
+    kv("Audio", s.audio.join("; ") || "none"),
+    kv("Subtitles", s.subtitles.length ? `${s.subtitles.length} (${s.subtitle_langs})` : "none"),
+    kv("Chapters", String(s.chapters)),
+    kv("Folder", f.folder));
+}
+
+// ---- wizard: decide movie / show for everything that isn't sorted, then optionally tidy the folders
+function renderWizard(root) {
+  const ib = state.inbox, w = ib.wizard, d = ib.data;
+  const undecided = d.groups.filter((g) => g.kind !== "movie" && g.kind !== "show");
+  const close = async () => { ib.wizard = null; ib.preview = null; await loadLibrary(null); renderInbox(); };
+  const setKind = (keys, kind) => guard(async () => { await api("/api/library/classify", { keys, kind }); await loadLibrary(null); renderInbox(); });
+
+  if (w.step === 1) {
+    const rows = undecided.map((g) => h("div", { class: "frow" },
+      h("span", { class: "grow" }, g.title, h("span", { class: "dim" }, `  ${g.file_count} file${g.file_count === 1 ? "" : "s"} · ${gb(g.total_size)} · in ${g.category}`)),
+      ...[["movie", "Movie"], ["show", "Show"], ["ignore", "Skip"]].map(([k, label]) =>
+        h("button", { class: "small", onclick: () => setKind([g.key], k) }, label))));
+    root.replaceChildren(h("div", { class: "panel" },
+      h("h2", {}, h("span", { class: "step" }, "1"), "What are these?"),
+      h("p", { class: "dim" }, "Mark each title as a movie or a show. Nothing is moved in this step."),
+      undecided.length ? h("div", { class: "row", style: "margin-bottom:8px" },
+        h("span", { class: "dim" }, "All remaining:"),
+        h("button", { class: "small", onclick: () => setKind(undecided.map((g) => g.key), "movie") }, "Movies"),
+        h("button", { class: "small", onclick: () => setKind(undecided.map((g) => g.key), "show") }, "Shows")) : null,
+      ...(rows.length ? rows : [h("p", {}, "Everything is sorted.")]),
+      h("div", { class: "row", style: "margin-top:12px" },
+        h("button", { onclick: close }, "Done for now"),
+        h("span", { class: "grow" }),
+        h("button", { class: "primary", onclick: () => guard(async () => {
+          ib.preview = await api("/api/library/organize/preview"); w.step = 2; renderInbox();
+        }) }, "Next: tidy the folders →"))));
+    return;
+  }
+  const pv = ib.preview;
+  root.replaceChildren(h("div", { class: "panel" },
+    h("h2", {}, h("span", { class: "step" }, "2"), "Tidy the folders (optional)"),
+    h("p", { class: "dim" }, `Moves sorted titles into Movies/ and Shows/ inside ${d.root}. Nothing is overwritten or deleted, and you can undo it.`),
+    pv.moves.length ? h("div", { class: "tlist" }, ...pv.moves.map((m) => h("div", { class: "frow" },
+      h("span", { class: "badge" }, m.kind),
+      h("span", { class: "mono grow" }, `${m.src.replace(d.root, "…")}  →  ${m.dst.replace(d.root, "…")}`)))) : h("p", {}, "Nothing to move."),
+    ...pv.skipped.map((m) => h("p", { class: "bad" }, `Skipped ${m.title}: ${m.reason}`)),
+    h("div", { class: "row", style: "margin-top:12px" },
+      h("button", { onclick: () => { w.step = 1; renderInbox(); } }, "← Back"),
+      h("span", { class: "grow" }),
+      h("button", { onclick: close }, "Keep folders as they are"),
+      pv.moves.length ? h("button", { class: "primary", onclick: () => guard(async () => {
+        const r = await api("/api/library/organize/apply", {});
+        ib.lastUndo = r.history_id;
+        toast(`Moved ${r.moved}` + (r.failed.length ? `, ${r.failed.length} failed` : ""), !!r.failed.length);
+        await close();
+      }) }, `Move ${pv.moves.length} item${pv.moves.length === 1 ? "" : "s"}`) : null)));
 }
 
 // ================================================================= tabs / boot
@@ -1488,7 +1626,7 @@ function currentTab() { return $("#tabs button.active")?.dataset.tab; }
 function showTab(tab) {
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("hidden", s.id !== `tab-${tab}`));
-  if (tab === "inbox") renderInbox();
+  if (tab === "inbox") guard(async () => { renderInbox(); if (state.settings?.inbox || state.inbox.data?.root) { await loadLibrary(null, { quiet: true }); renderInbox(); } startInboxTimer(); });
   if (tab === "tv") renderTv();
   if (tab === "movie") renderMovie();
   if (tab === "jobs") pollJobs();

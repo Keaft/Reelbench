@@ -18,7 +18,9 @@ def default_db_path():
 
 DEFAULT_SETTINGS = {
     "roots": [str(Path.home())],
-    "inbox": "",                      # folder holding Movies/ and Shows/ rip folders
+    "inbox": "",                      # the watched folder (Movies/ and Shows/ rip folders)
+    "kind_overrides": {},             # {title key: movie|show|ignore} chosen in the Inbox
+    "container_kinds": {},            # {folder path: movie|show|mixed|ignore} for oddly named folders
     "metadata_source": "auto",        # auto | server | tmdb | omdb
     "server_type": "jellyfin",        # jellyfin | emby
     "server_url": "",                 # e.g. http://192.168.1.20:8096

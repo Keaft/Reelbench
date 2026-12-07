@@ -168,6 +168,63 @@ class App:
     # ------------------------------------------------------------------
     # TV
     # ------------------------------------------------------------------
+    # ---- watched library (Inbox)
+    def library(self, path=None):
+        from .. import scan
+        s = self.store.settings()
+        path = path or s["inbox"]
+        if not path:
+            return {"root": "", "groups": [], "containers": [], "sig": "", "needs_organizing": False}
+        p = self.check(path)
+        if str(p) != s["inbox"]:
+            self.store.save_settings({"inbox": str(p)})
+        return scan.scan_library(p, s["kind_overrides"], s["container_kinds"])
+
+    def classify(self, body):
+        s = self.store.settings()
+        kind = body.get("kind")
+        if kind not in ("movie", "show", "mixed", "ignore", "auto"):
+            raise ValueError("kind must be movie, show, mixed, ignore or auto")
+        if body.get("container"):
+            m = dict(s["container_kinds"]); path = str(self.check(body["container"]))
+            m.pop(path, None) if kind == "auto" else m.__setitem__(path, kind)
+            self.store.save_settings({"container_kinds": m})
+        else:
+            m = dict(s["kind_overrides"])
+            for key in body.get("keys") or [body["key"]]:
+                m.pop(key, None) if kind == "auto" else m.__setitem__(key, kind)
+            self.store.save_settings({"kind_overrides": m})
+        return self.library()
+
+    def organize_preview(self):
+        from .. import organize, scan
+        s = self.store.settings()
+        root = self.check(s["inbox"])
+        groups, _ = scan.scan_library_groups(root, s["kind_overrides"], s["container_kinds"])
+        return organize.plan_moves(root, groups)
+
+    def organize_apply(self):
+        from .. import organize
+        plan = self.organize_preview()
+        items = organize.apply_moves([{**m, "src": str(self.check(m["src"])), "dst": str(self.check(m["dst"]))}
+                                      for m in plan["moves"]])
+        hid = self.store.add_history(None, "organize", {"items": items})
+        return {"history_id": hid, "moved": sum(1 for i in items if i["ok"]),
+                "failed": [i for i in items if not i["ok"]], "skipped": plan["skipped"]}
+
+    def media_summary(self, path):
+        info = self.info(path)
+        v = next((t for t in info.tracks if t.type == "video"), None)
+        aud = [t for t in info.tracks if t.type == "audio"]
+        sub = [t for t in info.tracks if t.type == "subtitles"]
+        langs = lambda ts: ", ".join(sorted({t.language for t in ts})) or "-"
+        return {"path": str(info.path), "duration": info.duration, "size": info.path.stat().st_size,
+                "resolution": f"{v.width}x{v.height}" if v else "", "video": v.codec if v else "",
+                "audio": [f"{t.codec} {t.channels}ch {t.language}" + (f' "{t.name}"' if t.name else "") for t in aud],
+                "subtitles": [f"{t.codec} {t.language}" + (" forced" if t.forced else "") for t in sub],
+                "audio_langs": langs(aud), "subtitle_langs": langs(sub),
+                "chapters": len(info.chapters)}
+
     def scan(self, path):
         from .. import scan
         p = self.check(path)
@@ -282,6 +339,11 @@ class App:
         h = self.store.history_entry(history_id)
         if not h or h["undone"]:
             raise ValueError("Nothing to undo.")
+        if h["kind"] == "organize":
+            from .. import organize
+            log = organize.undo_moves(h["data"].get("items", []))
+            self.store.mark_undone(history_id)
+            return log
         log = []
         for item in h["data"].get("items", []):
             if not item.get("ok"):

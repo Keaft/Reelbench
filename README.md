@@ -30,18 +30,22 @@ before encoding anything.
   **Resize to square pixels** for players that ignore the flag.
 - Command line: `--aspect 16:9` on `joincut` or `render` (and `--square-pixels` on `render`).
 
-## Inbox: find what ARM left behind
+## Inbox: watch a folder
 
-The **Inbox** tab (or `python3 reelbench.py scan "/path/to/Media Processing"`) reads a folder
-that holds your `Movies/` and `Shows/` folders and groups the mess for you:
+Choose a folder to **watch** once; Reelbench remembers it, rescans when you open the tab (and every
+20 seconds while it is open, picking up only real changes) and shows two simple lists, **Movies** and **Shows**.
 
-- Several folders for one title (a second manual attempt, ARM's `_<timestamp>` copies) become one entry.
-- If you renamed a parent folder (e.g. `Sherlock Holmes (1964)/`), ARM's per-disc folders inside it belong to it.
-- Files are tagged `rip` (`B1_t00.mkv`), `main` (ARM's main feature, or named after the folder), `extra` (inside `extras/`) or `edit` (earlier edits, never offered as sources).
-- Discs are suggested in order (`Disc 1`, `Disc 2`), and same-size files across folders are flagged as possible duplicate rips.
-- Tick the files and press **Send to Movie** or **Send to TV**. Nothing is moved or changed by scanning.
+- Click a title to open it: edit the name, **Look up…**, then **Open in Movie editor** (or **Open in TV**).
+- Each title lists its disc/episode files. Click the arrow beside a file for its length, size, picture, audio, subtitles and chapters.
+- Extras and earlier edits are tucked behind a link; a filter box narrows long lists.
+- Several folders for one title (a second attempt, ARM's `_<timestamp>` copies, loose `Disc 1`/`Disc 2` files) become one entry.
 
-The folder you scan must be inside one of the folders allowed in Settings.
+If something isn't in a `Movies`/`Shows` folder, a **Sort them…** wizard asks whether each title is a movie or a show
+(nothing moves yet), then offers a preview to tidy them into `Movies/` and `Shows/` inside the watched folder.
+It never overwrites or deletes, loose files get a folder of their own, and an **Undo** button appears right after.
+You can also just keep your folders as they are; your choices are remembered.
+
+The watched folder must be inside one of the folders allowed in Settings. `python3 reelbench.py scan "/path"` prints the same grouping.
 
 ## Naming: lookup is optional, typing always works
 

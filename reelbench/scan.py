@@ -50,6 +50,14 @@ def norm_title(name):
     return re.sub(r"\s+", " ", base).strip(), year
 
 
+def loose_title(stem):
+    """Title for a loose file: 'The-Ten-Commandments Disc 1 (1956)_edit' -> 'The Ten Commandments (1956)'."""
+    name = _DISC.sub(" ", stem)
+    name = _EDIT.sub(" ", name)
+    name = re.sub(r"\s*\(\d{1,2}\)$", "", name)
+    return display_title(re.sub(r"\s+", " ", name).strip())
+
+
 def display_title(name):
     """Readable 'Title (Year)': drops ARM's timestamp suffix and anything after the year
     (' New edit'), and turns dashes into spaces when the name has no spaces."""
@@ -100,6 +108,14 @@ class Group:
     category: str
     folders: list = field(default_factory=list)
     hints: list = field(default_factory=list)
+    units: list = field(default_factory=list)         # folders that move as one piece when tidying
+    loose_files: list = field(default_factory=list)   # video files sitting directly in a category folder
+
+    @property
+    def key(self):
+        """Stable id for remembering your choices: normalised title + year."""
+        t, y = norm_title(self.title)
+        return f"{t}|{y or ''}"
 
     @property
     def files(self):
@@ -112,8 +128,11 @@ class Group:
         return src
 
     def to_dict(self):
-        return {"title": self.title, "year": self.year, "kind": self.kind,
+        fs = self.files
+        return {"key": self.key, "title": self.title, "year": self.year, "kind": self.kind,
                 "category": self.category, "hints": self.hints,
+                "file_count": len([f for f in fs if f.role in ("rip", "main")]),
+                "total_size": sum(f.size for f in fs),
                 "folders": [f.to_dict() for f in self.folders],
                 "candidates": [f.path for f in self.candidates()]}
 
@@ -220,14 +239,14 @@ def _has_videos(path):
     return False
 
 
-def scan_category(cat_path, kind=None):
+def scan_category(cat_path, kind=None, only_loose=False):
     """Scan one category folder such as Movies/ or Shows/ into groups."""
     cat = Path(cat_path)
     kind = kind or _kind_from_category(cat.name)
     by_key = {}
     order = []
 
-    def add(key, title, year, folder, parent_named):
+    def add(key, title, year, folder, parent_named, unit=None):
         g = by_key.get(key)
         if g is None:
             g = Group(title, year, kind, cat.name)
@@ -236,8 +255,11 @@ def scan_category(cat_path, kind=None):
             if parent_named:
                 g.hints.append("folder you organised; ARM's per-disc folders sit inside")
         g.folders.append(folder)
+        if unit and unit not in g.units:
+            g.units.append(unit)
+        return g
 
-    for e in _list(cat):
+    for e in ([] if only_loose else _list(cat)):
         if not e.is_dir() or e.name.startswith(".") or e.name.casefold() in SKIP_DIRS:
             continue
         p = Path(e.path)
@@ -250,13 +272,29 @@ def scan_category(cat_path, kind=None):
             title, year = norm_title(p.name)
             key = ("dir", str(p))
             if own:
-                add(key, display_title(p.name), year, _read_folder(p), True)
+                add(key, display_title(p.name), year, _read_folder(p), True, unit=str(p))
             for sp in sub_rips:
-                add(key, display_title(p.name), year, _read_folder(sp), True)
+                add(key, display_title(p.name), year, _read_folder(sp), True, unit=str(p))
         elif own:
             title, year = norm_title(p.name)
             key = (title, year) if year else ("dir", str(p))
-            add(key, display_title(p.name), year, _read_folder(p), False)
+            add(key, display_title(p.name), year, _read_folder(p), False, unit=str(p))
+
+    # video files sitting directly in the category folder
+    loose = {}
+    for e in _list(cat):
+        p = Path(e.path)
+        if e.is_file() and _is_video(p) and not e.name.startswith("."):
+            title = loose_title(p.stem)
+            t, year = norm_title(title)
+            loose.setdefault((t, year) if year else ("loose", t), (title, year, []))[2].append(p)
+    for key, (title, year, files) in loose.items():
+        rf = RipFolder(str(cat), "(files directly in " + cat.name + ")", mtime=_mtime(cat))
+        t, _ = norm_title(title)
+        for f in files:
+            rf.files.append(_classify(f, str(cat), t, in_extras=False))
+        g = add(key, title, year, rf, False)
+        g.loose_files += [str(f) for f in files]
 
     groups = [by_key[k] for k in order]
     for g in groups:
@@ -280,6 +318,14 @@ def _finish(g, kind):
                 x.note = (x.note + "; " if x.note else "") + "same size as another file: duplicate rip?"
     if any(f.role == "edit" for f in g.files):
         g.hints.append("contains earlier edits; they are not offered as sources")
+    _kind_hints(g)
+
+
+_KIND_HINT_PREFIXES = ("ARM's 'main feature'", "several candidate files")
+
+
+def _kind_hints(g):
+    g.hints = [h for h in g.hints if not h.startswith(_KIND_HINT_PREFIXES)]
     if g.kind == "show" and any(f.role == "main" for f in g.files):
         g.hints.append("ARM's 'main feature' may just be one episode; it is listed with the rest")
     if g.kind == "movie" and len(g.candidates()) > 1:
@@ -299,3 +345,89 @@ def scan_root(root):
     if not out:
         out = scan_category(root, "unknown")
     return out
+
+
+# ----------------------------------------------------------------------
+# The watched library: Movies/Shows when they exist, otherwise help sorting
+# ----------------------------------------------------------------------
+
+def _count_videos(path, cap=5000):
+    n = 0
+    for _, _, files in os.walk(path):
+        n += sum(1 for f in files if Path(f).suffix.lower() in VIDEO_EXT)
+        if n >= cap:
+            break
+    return n
+
+
+def scan_library_groups(root, kind_overrides=None, container_kinds=None):
+    """-> (groups, meta).  kind_overrides: {group key: movie|show|ignore};
+    container_kinds: {folder path: movie|show|mixed|ignore} for folders that aren't named Movies/Shows."""
+    root = Path(root)
+    kind_overrides = kind_overrides or {}
+    container_kinds = container_kinds or {}
+    children = [e for e in _list(root) if e.is_dir() and not e.name.startswith(".")
+                and e.name.casefold() not in SKIP_DIRS]
+    recognized = [e for e in children if _kind_from_category(e.name) != "unknown"]
+    groups, containers = [], []
+
+    def container(path, name, **kw):
+        containers.append({"path": str(path), "name": name, "videos": _count_videos(path), **kw})
+
+    if recognized:
+        for e in children:
+            k = _kind_from_category(e.name)
+            if k != "unknown":
+                groups += scan_category(e.path, k)
+                continue
+            ck = container_kinds.get(e.path)
+            videos = _count_videos(e.path)
+            if not videos:
+                continue
+            if ck in ("movie", "show"):
+                groups += scan_category(e.path, ck)
+            elif ck in ("mixed", None):
+                groups += scan_category(e.path, "unknown")
+            if ck != "ignore":
+                containers.append({"path": e.path, "name": e.name, "videos": videos, "kind": ck, "is_root": False})
+            else:
+                containers.append({"path": e.path, "name": e.name, "videos": videos, "kind": "ignore", "is_root": False})
+        groups += scan_category(root, "unknown", only_loose=True)      # loose files next to Movies/Shows
+    else:
+        ck = container_kinds.get(str(root))
+        groups += scan_category(root, ck if ck in ("movie", "show") else "unknown")
+        containers.append({"path": str(root), "name": root.name or str(root), "kind": ck, "is_root": True,
+                           "videos": _count_videos(root)})
+
+    out, ignored = [], 0
+    for g in groups:
+        ko = kind_overrides.get(g.key)
+        if ko == "ignore":
+            ignored += 1
+            continue
+        if ko in ("movie", "show"):
+            g.kind = ko
+            _kind_hints(g)
+        out.append(g)
+
+    undecided = [c for c in containers if c.get("kind") is None]
+    meta = {"root": str(root), "recognized": bool(recognized), "containers": containers, "ignored": ignored,
+            "needs_organizing": bool(undecided) or any(g.kind == "unknown" for g in out)}
+    return out, meta
+
+
+def library_signature(groups):
+    import hashlib
+    h = hashlib.md5()
+    for g in sorted(groups, key=lambda g: g.key):
+        h.update(g.key.encode())
+        for f in g.files:
+            h.update(f"{f.path}:{f.size}:{f.role}".encode())
+    return h.hexdigest()[:12]
+
+
+def scan_library(root, kind_overrides=None, container_kinds=None):
+    groups, meta = scan_library_groups(root, kind_overrides, container_kinds)
+    meta["groups"] = [g.to_dict() for g in groups]
+    meta["sig"] = library_signature(groups)
+    return meta
