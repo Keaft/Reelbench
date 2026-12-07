@@ -59,6 +59,8 @@ class Job:
     chapter_language: str = "eng"
     title: str = None
     track_plan: dict = None   # editable plan (see tracks.py) for disc 1's layout
+    aspect: str = None        # shape of the final picture, e.g. '16:9' (None = keep the source's)
+    aspect_square: bool = False   # render mode: resize to square pixels instead of just flagging
 
 
 @dataclass
@@ -130,6 +132,8 @@ def job_from_file(path):
         drop_commentary=t.get("drop_commentary", False),
         drop_ids=t.get("drop", []),
     )
+    job.aspect = data.get("aspect") or job.aspect
+    job.aspect_square = bool(data.get("aspect_square", job.aspect_square))
     c = data.get("chapters", {})
     job.chapter_min_gap = float(c.get("min_gap", job.chapter_min_gap))
     job.chapter_renumber = c.get("renumber", job.chapter_renumber)
@@ -310,6 +314,17 @@ def build_plan(job):
 # mkvmerge command
 # ----------------------------------------------------------------------
 
+def _aspect_args(plan):
+    """--display-dimensions for the first disc's video: changes the flag only, no re-encode."""
+    from . import aspect
+    dar = aspect.parse(plan.job.aspect)
+    v = next((t for t in plan.kept_tracks[0] if t.type == "video"), None)
+    if dar is None or v is None or not v.height:
+        return []
+    dw, dh = aspect.display_size(dar, v.height)
+    return ["--display-dimensions", f"{v.id}:{dw}x{dh}"]
+
+
 def mkvmerge_args(plan, tmp_output):
     args = ["--output", str(tmp_output)]
     title = plan.job.title or plan.job.output.stem
@@ -320,6 +335,8 @@ def mkvmerge_args(plan, tmp_output):
         dp = dict(plan.disc_plans[i], chapters=False)  # chapters are added afterwards
         args += tracks_mod.mkvmerge_input_args(dp, tracks_mod.ids_by_type(info.tracks),
                                                with_properties=(i == 0))
+        if i == 0 and plan.job.aspect:
+            args += _aspect_args(plan)
         if i > 0:
             args.append("+")
         args += ["(", str(info.path), ")"]
@@ -361,6 +378,9 @@ def describe(plan):
         w(f"  length {fmt(info.duration)}   starts at {fmt(j.offsets[n])} on the joined timeline")
         w(f"  {len(info.chapters)} chapters, {len(info.tracks)} tracks")
     w(f"Joined length: {fmt(j.total)}")
+    if plan.job.aspect:
+        from . import aspect
+        w(f"Picture shape: shown as {aspect.label(aspect.parse(plan.job.aspect))}")
     w("")
 
     def where(t):

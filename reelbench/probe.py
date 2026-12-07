@@ -21,6 +21,8 @@ class Track:
     codec_id: str = ""
     width: int = 0
     height: int = 0
+    display_width: int = 0   # how wide the picture is meant to be shown
+    display_height: int = 0
 
     def describe(self):
         bits = [f"#{self.id}", self.type, self.codec, self.language]
@@ -85,8 +87,22 @@ def _tracks_mkvmerge(path):
             codec_id=p.get("codec_id", ""),
             width=int((p.get("pixel_dimensions") or "0x0").split("x")[0]),
             height=int((p.get("pixel_dimensions") or "0x0").split("x")[1]),
+            display_width=int((p.get("display_dimensions") or "0x0").split("x")[0]),
+            display_height=int((p.get("display_dimensions") or "0x0").split("x")[1]),
         ))
     return out
+
+
+def _display_from_ffprobe(s):
+    """display size from ffprobe's display_aspect_ratio ('16:9'), keeping the height."""
+    h = s.get("height") or 0
+    try:
+        a, b = (s.get("display_aspect_ratio") or "0:1").split(":")
+        if h and float(b) and float(a):
+            return {"display_width": int(round(h * float(a) / float(b))), "display_height": h}
+    except ValueError:
+        pass
+    return {}
 
 
 def _tracks_ffprobe(path):
@@ -110,6 +126,7 @@ def _tracks_ffprobe(path):
             forced=bool(disp.get("forced")),
             width=s.get("width", 0) or 0,
             height=s.get("height", 0) or 0,
+            **_display_from_ffprobe(s),
         ))
     return out
 

@@ -16,7 +16,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import chapters as chapter_io, crop as crop_mod, joincut, probe, profile as profile_mod
+from . import aspect as aspect_mod, chapters as chapter_io, crop as crop_mod, joincut, probe, profile as profile_mod
 from . import subtitles, tools
 from .timecode import fmt
 from .timeline import EPS
@@ -36,6 +36,11 @@ class RenderPlan:
     sub_kinds: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     audio_outputs: list = field(default_factory=list)  # editable, see default_audio_outputs
+    aspect: object = None           # Fraction: shape of the final picture, or None to keep the source's
+    square: bool = False            # resize to square pixels instead of only flagging
+
+    def final_size(self):
+        return (self.crop[0], self.crop[1]) if self.crop else tuple(self.source_size)
 
 
 def default_audio_outputs(source_audio, prof):
@@ -118,6 +123,8 @@ def build(job, prof, crop_arg=None, log=print, audio_outputs=None):
     pieces = pieces_from_keeps(base.keeps, base.joined)
     dmaps = [subtitles.DiscMap([p for p in pieces if p.disc == d]) for d in range(len(base.infos))]
     rp = RenderPlan(base, prof, pieces, dmaps)
+    rp.aspect = aspect_mod.parse(job.aspect)
+    rp.square = bool(job.aspect_square) and rp.aspect is not None
 
     # --- picture size ---------------------------------------------------
     sizes = set()
@@ -217,7 +224,7 @@ def ffmpeg_args(rp, out_path):
         k = used.get(p.disc, 0)
         used[p.disc] = k + 1
         graph.append(f"{labels_v[p.disc][k]}trim=start={p.start:.6f}:end={p.end:.6f},"
-                     f"setpts=PTS-STARTPTS[pv{n}]")
+                     f"setpts=PTS-STARTPTS{',setsar=1' if rp.aspect else ''}[pv{n}]")
         concat_in.append(f"[pv{n}]")
         for j in range(n_audio):
             graph.append(f"{labels_a[(p.disc, j)][k]}atrim=start={p.start:.6f}:end={p.end:.6f},"
@@ -233,6 +240,14 @@ def ffmpeg_args(rp, out_path):
     if rp.crop:
         w, h, x, y = rp.crop
         vf.append(f"crop={w}:{h}:{x}:{y}")
+    if rp.aspect:
+        fw, fh = rp.final_size()
+        if rp.square:
+            vf.append(f"scale={aspect_mod.square_size(rp.aspect, fh)[0]}:{fh}:flags=lanczos")
+            vf.append("setsar=1")
+        else:
+            sar = aspect_mod.sar_for(rp.aspect, fw, fh)
+            vf.append(f"setsar={sar.numerator}/{sar.denominator}")
     graph.append(f"[vc]{','.join(vf) or 'null'}[vout]")
 
     audio_maps = []  # (output, label)
@@ -294,6 +309,9 @@ def describe(rp):
         lines.append(f"  crop:  {W}x{H} -> {w}x{h}  (top {y}, bottom {H - h - y}, left {x}, right {W - w - x})")
     else:
         lines.append(f"  crop:  none ({W}x{H})")
+    if rp.aspect:
+        how = ("resized to square pixels" if rp.square else "display flag, pixels not stretched")
+        lines.append(f"  shape: shown as {aspect_mod.label(rp.aspect)} ({how})")
     for o in rp.audio_outputs:
         flag = " (default)" if o.get("default") else ""
         lines.append(f"  audio: track #{o['source']} -> {o['encoder']} {o['bitrate']}k "
@@ -383,7 +401,10 @@ def execute(rp, keep_work=False, overwrite=False, log=print, progress=None, canc
     tmp = work / "final.mkv"
     title = rp.base.job.title or out.stem
     if tools.find("mkvmerge"):
-        _mux_mkvmerge(tmp, video, sub_tracks, chapters_xml if rp.base.chapters_out else None, title)
+        display = (aspect_mod.display_size(rp.aspect, rp.final_size()[1])
+                   if rp.aspect and not rp.square else None)
+        _mux_mkvmerge(tmp, video, sub_tracks, chapters_xml if rp.base.chapters_out else None, title,
+                      display=display)
     else:
         _mux_ffmpeg(tmp, video, sub_tracks, rp.base.chapters_out, title, work)
 
@@ -405,11 +426,14 @@ def execute(rp, keep_work=False, overwrite=False, log=print, progress=None, canc
     return out
 
 
-def _mux_mkvmerge(dest, video, sub_tracks, chapters_xml, title):
+def _mux_mkvmerge(dest, video, sub_tracks, chapters_xml, title, display=None):
     args = [tools.require("mkvmerge"), "-o", str(dest), "--title", title]
     if chapters_xml:
         args += ["--chapters", str(chapters_xml)]
-    args += ["--no-global-tags", "--no-track-tags", str(video)]
+    args += ["--no-global-tags", "--no-track-tags"]
+    if display:
+        args += ["--display-dimensions", f"0:{display[0]}x{display[1]}"]
+    args += [str(video)]
     for path, spec in sub_tracks:
         args += ["--language", f"0:{spec.get('language') or 'und'}",
                  "--default-track-flag", f"0:{'yes' if spec.get('default') else 'no'}",

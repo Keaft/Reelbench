@@ -6,6 +6,19 @@
 
 Reelbench picks up where Automatic Ripping Machine (ARM) leaves off: joining multi-disc movies, frame-accurate cuts with subtitles and chapters kept aligned, track cleanup, crop and transcode with your HandBrake presets, and TV episode identification and naming.
 
+## Squished picture? Fix the shape
+
+DVD rips are stored at 720x480 or 720x576 and rely on a flag saying whether to show them as 4:3 or 16:9.
+When that flag is missing or wrong, people look too thin or too wide. In the Movie tab, **Picture shape**
+sets the shape of the *final* picture (after any crop): pick 4:3, 16:9, 1.85:1, 2.35:1 and so on, or type
+your own. The preview above the timeline shows the frame at that shape, so you can judge it by eye
+before encoding anything.
+
+- **Lossless mode:** only the display flag changes. Nothing is re-encoded.
+- **Re-encode mode:** also flag-only by default, so no pixels are stretched or blurred. Tick
+  **Resize to square pixels** for players that ignore the flag.
+- Command line: `--aspect 16:9` on `joincut` or `render` (and `--square-pixels` on `render`).
+
 ## Inbox: find what ARM left behind
 
 The **Inbox** tab (or `python3 reelbench.py scan "/path/to/Media Processing"`) reads a folder

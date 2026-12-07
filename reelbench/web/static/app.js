@@ -112,6 +112,30 @@ function pickFiles({ title = "Choose files", folders = true, multi = true } = {}
 }
 
 // ---------------------------------------------------------------- scrubber
+// ---- picture shape (display aspect ratio) helpers
+const SHAPES = [["4:3", 4 / 3], ["16:9", 16 / 9], ["1.85:1", 1.85], ["2:1", 2], ["2.20:1", 2.2], ["2.35:1", 2.35], ["2.39:1", 2.39]];
+function parseShape(text) {
+  const t = String(text || "").trim().toLowerCase().replace(/\s+/g, "");
+  if (!t || t === "keep") return null;
+  let r;
+  if (/[:/]/.test(t)) { const [a, b] = t.split(/[:/]/).map(Number); r = a / b; } else r = Number(t);
+  return Number.isFinite(r) && r > 0.5 && r < 4 ? r : null;
+}
+function shapeName(r) {
+  const hit = SHAPES.find(([, v]) => Math.abs(v - r) < 0.02);
+  return hit ? hit[0] : `${r.toFixed(2)}:1`;
+}
+// Shape of the *whole stored frame* as it should be shown, for the preview picture.
+function movieShape() {
+  const mv = state.movie, v = mv.inputs[0]?.video;
+  if (!v || !v.width) return null;
+  const target = parseShape(mv.aspect);
+  if (!target) return (v.display_width || v.width) / (v.display_height || v.height);
+  const c = mv.plan?.crop;                       // [w, h, x, y] once the plan is checked
+  const cw = c ? c[0] : v.width, ch = c ? c[1] : v.height;
+  return (v.width / v.height) * target * (ch / cw);
+}
+
 class Scrubber {
   /** sources: [{path, duration}] joined end to end. */
   constructor(sources, opts = {}) {
@@ -125,6 +149,9 @@ class Scrubber {
     this.token = 0;
     this.frameCache = new Map();
     this.el = this.build();
+    const box = this.el.querySelector(".scrub-view");
+    this.img.addEventListener("load", () => this.fit());
+    if (window.ResizeObserver) new ResizeObserver(() => this.fit()).observe(box);
     this.renderStrip();
     this.seek(this.t);
   }
@@ -252,6 +279,16 @@ class Scrubber {
     } else {
       this.loadExact(my);
     }
+  }
+
+  fit() {
+    const r = this.opts.shape?.();
+    const box = this.el.querySelector(".scrub-view");
+    const W = box.clientWidth, H = box.clientHeight, st = this.img.style;
+    if (!r || !W || !H) { st.width = st.height = st.maxWidth = st.maxHeight = st.objectFit = ""; return; }
+    let w = W, hh = W / r;
+    if (hh > H) { hh = H; w = H * r; }
+    Object.assign(st, { width: `${w}px`, height: `${hh}px`, maxWidth: "none", maxHeight: "none", objectFit: "fill" });
   }
 
   loadExact(my) {
@@ -406,7 +443,7 @@ function newTv() {
 }
 function newMovie() {
   return { id: null, name: "", inputs: [], title: "", year: "", cuts: [], mode: "render",
-           preset: "", crop: "preset", speed: "", track_plan: null, audio_outputs: null, plan: null };
+           preset: "", crop: "preset", speed: "", aspect: "", aspect_square: false, track_plan: null, audio_outputs: null, plan: null };
 }
 
 // ---------------------------------------------------------------- projects (save / load)
@@ -422,8 +459,8 @@ function projectData(kind) {
     const { files, show, assignments, plans, defaults, startId } = s;
     return { files, show, assignments, plans, defaults, startId };
   }
-  const { inputs, title, year, cuts, mode, preset, crop, speed, track_plan, audio_outputs } = s;
-  return { inputs, title, year, cuts, mode, preset, crop, speed, track_plan, audio_outputs };
+  const { inputs, title, year, cuts, mode, preset, crop, speed, aspect, aspect_square, track_plan, audio_outputs } = s;
+  return { inputs, title, year, cuts, mode, preset, crop, speed, aspect, aspect_square, track_plan, audio_outputs };
 }
 
 async function saveProject(kind, quiet = false) {
@@ -853,6 +890,7 @@ function renderMovie() {
       h("div", { class: "row" },
         h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "render", onchange: () => { mv.mode = "render"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } }), "Re-encode, frame-exact cuts (HandBrake preset)"),
         h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "lossless", onchange: () => { mv.mode = "lossless"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } }), "Lossless, cuts snap to keyframes")),
+      h("span", {}, "Picture shape"), shapeControls(mv),
       mv.mode === "render" ? [
         h("span", {}, "Preset"), presetSel,
         h("span", {}, "Crop black bars"),
@@ -880,6 +918,7 @@ function renderMovie() {
     const prev = mv.scrubber?.t;
     mv.scrubber = new Scrubber(mv.inputs.map((f) => ({ path: f.path, duration: f.duration })), {
       markButtons: true,
+      shape: movieShape,
       start: prev,
       cuts: () => mv.cuts,
       chapters: () => mv.plan?.chapters_in || joinedChapters(),
@@ -887,6 +926,32 @@ function renderMovie() {
     });
     scrubHost.append(mv.scrubber.el);
   }
+}
+
+function shapeControls(mv) {
+  const v = mv.inputs[0]?.video;
+  const named = SHAPES.some(([n]) => n === mv.aspect);
+  const sel = h("select", { onchange: (e) => { mv.aspect = e.target.value; if (!mv.aspect) mv.aspect_square = false; movieChanged(); } },
+    h("option", { value: "", selected: !mv.aspect }, "Keep as in the source"),
+    ...SHAPES.map(([n]) => h("option", { value: n, selected: mv.aspect === n }, n)),
+    !named && mv.aspect ? h("option", { value: mv.aspect, selected: true }, `Custom (${mv.aspect})`) : null);
+  const custom = h("input", { type: "text", style: "width:90px", placeholder: "or type, e.g. 1.78", value: named ? "" : (mv.aspect || ""),
+    onchange: (e) => {
+      const t = e.target.value.trim();
+      if (t && parseShape(t) === null) return toast("Use a shape like 16:9, 4:3 or 2.35.", true);
+      mv.aspect = t; if (!t) mv.aspect_square = false; movieChanged();
+    } });
+  const note = v && v.width
+    ? `Source: ${v.width}×${v.height} stored, shown as ${shapeName((v.display_width || v.width) / (v.display_height || v.height))}. `
+    : "";
+  return h("div", {},
+    h("div", { class: "row" }, sel, custom,
+      mv.mode === "render" && mv.aspect ? h("label", { class: "inline" },
+        h("input", { type: "checkbox", checked: !!mv.aspect_square, onchange: (e) => { mv.aspect_square = e.target.checked; movieChanged(); } }),
+        "Resize to square pixels") : null),
+    h("div", { class: "dim", style: "font-size:12px;margin-top:4px" },
+      note + "The picture shape you choose is for the final picture (after cropping). The preview on the left shows it at that shape, so people should look natural. " +
+      (mv.mode === "lossless" ? "Lossless mode only changes the display flag." : "Without 'square pixels' only the display flag changes, so nothing is stretched or blurred.")));
 }
 
 function joinedChapters() {
@@ -974,7 +1039,7 @@ async function tmdbLookup() {
 
 function moviePayload() {
   const mv = state.movie;
-  return { inputs: mv.inputs.map((f) => f.path), cuts: mv.cuts, mode: mv.mode, preset: mv.preset, crop: mv.crop,
+  return { inputs: mv.inputs.map((f) => f.path), cuts: mv.cuts, mode: mv.mode, preset: mv.preset, crop: mv.crop, aspect: mv.aspect || "", aspect_square: !!mv.aspect_square,
            speed: mv.speed, title: mv.title, year: mv.year, track_plan: mv.track_plan, audio_outputs: mv.audio_outputs };
 }
 

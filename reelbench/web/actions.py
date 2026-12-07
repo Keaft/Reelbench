@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .. import crop as crop_mod, episodes as ep_mod, joincut, probe, profile as profile_mod
-from .. import metadata, render, tmdb, tracks
+from .. import aspect, metadata, render, tmdb, tracks
 from ..timecode import fmt
 from ..timeline import Range
 
@@ -159,8 +159,10 @@ class App:
             "size": info.path.stat().st_size,
             "chapters": [{"time": c.time, "title": c.title} for c in info.chapters],
             "plan": plan, "signature": tracks.layout_signature(plan),
-            "video": next(({"width": t.width, "height": t.height} for t in info.tracks
-                           if t.type == "video"), {}),
+            "video": next(({"width": t.width, "height": t.height,
+                            "display_width": t.display_width or t.width,
+                            "display_height": t.display_height or t.height}
+                           for t in info.tracks if t.type == "video"), {}),
         }
 
     # ------------------------------------------------------------------
@@ -325,6 +327,9 @@ class App:
         job.removes = [(None, float(c["start"]), float(c["end"])) for c in data.get("cuts", [])
                        if float(c["end"]) > float(c["start"])]
         job.title = out.stem
+        job.aspect = (data.get("aspect") or "").strip() or None
+        aspect.parse(job.aspect)                    # reject nonsense early
+        job.aspect_square = bool(data.get("aspect_square"))
         return job
 
     def _profile(self, data, first_info):

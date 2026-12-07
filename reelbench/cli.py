@@ -87,6 +87,12 @@ def _build_job(args):
     job.chapter_renumber = args.renumber
     if args.title:
         job.title = args.title
+    if args.aspect:
+        from . import aspect
+        aspect.parse(args.aspect)
+        job.aspect = args.aspect
+    if getattr(args, "square_pixels", False):
+        job.aspect_square = True
     return job
 
 
@@ -172,6 +178,9 @@ def _add_job_args(sp):
     sp.add_argument("--renumber", choices=["auto", "always", "never"], default="auto",
                     help="Renumber chapter titles (auto = only if they're generic).")
     sp.add_argument("--title", help="Title stored inside the MKV (default: output file name).")
+    sp.add_argument("--aspect", metavar="SHAPE",
+                    help="Fix a squished picture: the shape of the final picture, e.g. 16:9, 4:3 or 2.35. "
+                         "Only the display flag changes, unless --square-pixels is used with render.")
     sp.add_argument("-n", "--dry-run", action="store_true", help="Show the plan only.")
     sp.add_argument("-y", "--yes", action="store_true", help="Don't ask for confirmation.")
     sp.add_argument("--overwrite", action="store_true")
@@ -242,6 +251,8 @@ Examples:
                     help="HandBrake preset export to take encode settings from.")
     rd.add_argument("--crop", metavar="MODE",
                     help="auto, none, or TOP:BOTTOM:LEFT:RIGHT (overrides the preset).")
+    rd.add_argument("--square-pixels", action="store_true",
+                    help="With --aspect: resize to square pixels instead of only setting the display flag.")
     rd.add_argument("--speed", help="Override encoder speed preset (e.g. ultrafast for a test).")
     rd.add_argument("--rf", type=float, help="Override RF/CRF quality.")
     rd.set_defaults(func=cmd_render, no_snap=True)
