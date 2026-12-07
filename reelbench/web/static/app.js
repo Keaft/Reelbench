@@ -148,12 +148,16 @@ class Scrubber {
     this.t = opts.start ?? Math.min(60, this.total / 10);
     this.token = 0;
     this.frameCache = new Map();
+    this.playing = false;
+    this.playToken = 0;
+    this.muted = !!opts.muted;
     this.el = this.build();
     const box = this.el.querySelector(".scrub-view");
     this.img.addEventListener("load", () => this.fit());
     if (window.ResizeObserver) new ResizeObserver(() => this.fit()).observe(box);
     this.renderStrip();
     this.seek(this.t);
+    if (opts.resume) this.startPlay();
   }
 
   locate(t) {
@@ -166,8 +170,13 @@ class Scrubber {
   build() {
     this.img = h("img", { alt: "" });
     this.busy = h("div", { class: "busy" });
-    this.video = h("video", { class: "hidden", controls: true });
-    this.video.addEventListener("ended", () => this.video.classList.add("hidden"));
+    // two players: while one plays, the next clip is prepared in the other, so playback continues
+    this.vids = [0, 1].map(() => {
+      const v = h("video", { class: "hidden", playsinline: true, preload: "auto" });
+      v.addEventListener("ended", () => this.onEnded(v));
+      return v;
+    });
+    this.tip = h("div", { class: "zoom-tip hidden" });
     this.timeEl = h("span", { class: "time mono" });
     this.whereEl = h("span", { class: "dim" });
     this.strip = h("div", { class: "strip" });
@@ -179,16 +188,46 @@ class Scrubber {
       onkeydown: (e) => { if (e.key === "Enter") { const v = parseTime(e.target.value); if (v !== null) this.seek(v); } },
     });
 
-    let dragging = false;
-    const posToT = (e) => {
-      const r = this.timeline.getBoundingClientRect();
-      return Math.min(Math.max(0, (e.clientX - r.left) / r.width), 1) * this.total;
-    };
+    // Drag along the timeline to scrub. Drag the pointer *upward* for finer control, like YouTube:
+    // each step up divides how far the playhead moves per pixel (the tip above shows how much).
+    const TIERS = [[0, 1], [28, 0.5], [64, 0.25], [110, 0.1], [170, 0.04], [240, 0.01]];
+    let drag = null;
+    const rect = () => this.timeline.getBoundingClientRect();
+    const clampT = (t) => Math.min(Math.max(0, t), this.total);
+    const absT = (e) => clampT((e.clientX - rect().left) / rect().width * this.total);
     this.timeline.addEventListener("pointerdown", (e) => {
-      dragging = true; this.timeline.setPointerCapture(e.pointerId); this.seek(posToT(e), true);
+      this.root.focus({ preventScroll: true });
+      this.timeline.setPointerCapture(e.pointerId);
+      drag = { x: e.clientX, t: absT(e), f: 1, wasPlaying: this.playing };
+      if (this.playing) this.halt();
+      this.seek(drag.t, true);
     });
-    this.timeline.addEventListener("pointermove", (e) => { if (dragging) this.seek(posToT(e), true); });
-    this.timeline.addEventListener("pointerup", (e) => { dragging = false; this.seek(posToT(e)); });
+    this.timeline.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const r = rect();
+      const dy = Math.max(0, r.top - e.clientY);
+      const f = TIERS.reduce((acc, [d, k]) => (dy >= d ? k : acc), 1);
+      if (f !== drag.f) { drag.f = f; drag.x = e.clientX; drag.t = this.t; }   // keep the playhead where it is
+      this.seek(f === 1 ? absT(e) : clampT(drag.t + (e.clientX - drag.x) / r.width * this.total * f), true);
+      if (f === 1) this.tip.classList.add("hidden");
+      else {
+        const wr = this.tlWrap.getBoundingClientRect();
+        this.tip.textContent = `Fine scrubbing ×${f}  ·  ${(this.total * f / r.width).toFixed(2)} s per pixel`;
+        this.tip.style.left = `${Math.min(Math.max(80, e.clientX - wr.left), wr.width - 80)}px`;
+        this.tip.classList.remove("hidden");
+      }
+    });
+    const endDrag = () => {
+      if (!drag) return;
+      const resume = drag.wasPlaying;
+      drag = null;
+      this.tip.classList.add("hidden");
+      this.seek(this.t);
+      if (resume) this.startPlay();
+    };
+    this.timeline.addEventListener("pointerup", endDrag);
+    this.timeline.addEventListener("pointercancel", endDrag);
+    this.tlWrap = h("div", { class: "tl-wrap" }, this.timeline, this.tip);
 
     const btn = (label, fn, title) => h("button", { class: "small", title, onclick: fn }, label);
     const extra = this.opts.markButtons ? [
@@ -197,20 +236,21 @@ class Scrubber {
       h("button", { class: "small", title: "First frame to keep again  [O]", onclick: () => this.mark("out") }, "Resume here ▶"),
     ] : [];
     this.root = h("div", { class: "scrubber", tabindex: "0" },
-      h("div", { class: "scrub-view" }, this.img, this.video, this.busy),
+      h("div", { class: "scrub-view" }, this.img, ...this.vids, this.busy),
       h("div", { class: "scrub-info" }, this.timeEl, this.whereEl),
-      this.timeline,
+      this.tlWrap,
       h("div", { class: "controls" },
-        btn("−10s", () => this.seek(this.t - 10), "Up arrow"),
-        btn("−1s", () => this.seek(this.t - 1), "Shift+Left"),
+        btn("−10s", () => this.go(this.t - 10), "Up arrow"),
+        btn("−1s", () => this.go(this.t - 1), "Shift+Left"),
         btn("◀ frame", () => this.step(-1), "Left arrow"),
         btn("frame ▶", () => this.step(1), "Right arrow"),
-        btn("+1s", () => this.seek(this.t + 1), "Shift+Right"),
-        btn("+10s", () => this.seek(this.t + 10), "Down arrow"),
+        btn("+1s", () => this.go(this.t + 1), "Shift+Right"),
+        btn("+10s", () => this.go(this.t + 10), "Down arrow"),
         this.timeBox,
-        btn("🔊 Play 8s", () => this.play(), "Space - play a short preview with sound"),
+        this.playBtn = btn("▶ Play", () => this.toggle(), "Space"),
+        this.muteBtn = btn(this.muted ? "🔇" : "🔊", () => this.setMuted(!this.muted), "Mute  [M]"),
         ...extra),
-      h("div", { class: "kbd" }, "Keys: ←/→ frame · Shift+←/→ 1s · ↑/↓ 10s · Space preview",
+      h("div", { class: "kbd" }, "Keys: Space play/pause · ←/→ frame · Shift+←/→ 1s · ↑/↓ 10s · drag the timeline upward for fine scrubbing",
         this.opts.markButtons ? " · I cut from here · O resume here" : ""));
     this.root.addEventListener("keydown", (e) => this.onKey(e));
     this.root.addEventListener("click", (e) => {
@@ -221,13 +261,14 @@ class Scrubber {
   }
 
   onKey(e) {
-    if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key;
-    if (k === "ArrowLeft") { e.shiftKey ? this.seek(this.t - 1) : this.step(-1); }
-    else if (k === "ArrowRight") { e.shiftKey ? this.seek(this.t + 1) : this.step(1); }
-    else if (k === "ArrowUp") this.seek(this.t - 10);
-    else if (k === "ArrowDown") this.seek(this.t + 10);
-    else if (k === " ") this.play();
+    if (k === "ArrowLeft") { e.shiftKey ? this.go(this.t - 1) : this.step(-1); }
+    else if (k === "ArrowRight") { e.shiftKey ? this.go(this.t + 1) : this.step(1); }
+    else if (k === "ArrowUp") this.go(this.t - 10);
+    else if (k === "ArrowDown") this.go(this.t + 10);
+    else if (k === " ") this.toggle();
+    else if (k === "m" || k === "M") this.setMuted(!this.muted);
     else if ((k === "i" || k === "I") && this.opts.markButtons) this.mark("in");
     else if ((k === "o" || k === "O") && this.opts.markButtons) this.mark("out");
     else return;
@@ -244,6 +285,17 @@ class Scrubber {
       return h("div", { style: `background-image:url('/api/thumb?${qs({ path: this.sources[i].path, t: local.toFixed(1) })}')` });
     }));
     this.renderOverlay();
+  }
+
+  /** Cheap update used every frame while playing. */
+  tickHead() {
+    this.head.style.left = `${(this.t / this.total * 100).toFixed(4)}%`;
+    const now = performance.now();
+    if (now - (this._lastInfo || 0) > 200) {
+      this._lastInfo = now;
+      this.updateInfo();
+      if (this.pendingIn !== undefined) this.renderOverlay();
+    }
   }
 
   renderOverlay() {
@@ -284,11 +336,20 @@ class Scrubber {
   fit() {
     const r = this.opts.shape?.();
     const box = this.el.querySelector(".scrub-view");
-    const W = box.clientWidth, H = box.clientHeight, st = this.img.style;
-    if (!r || !W || !H) { st.width = st.height = st.maxWidth = st.maxHeight = st.objectFit = ""; return; }
+    const W = box.clientWidth, H = box.clientHeight;
+    const st = this.img.style;
+    if (!r || !W || !H) {
+      st.width = st.height = st.maxWidth = st.maxHeight = st.objectFit = "";
+      for (const v of this.vids) v.style.cssText = "";
+      return;
+    }
     let w = W, hh = W / r;
     if (hh > H) { hh = H; w = H * r; }
     Object.assign(st, { width: `${w}px`, height: `${hh}px`, maxWidth: "none", maxHeight: "none", objectFit: "fill" });
+    for (const v of this.vids) {
+      Object.assign(v.style, { inset: "auto", left: "50%", top: "50%", transform: "translate(-50%, -50%)",
+        width: `${w}px`, height: `${hh}px`, objectFit: "fill" });
+    }
   }
 
   loadExact(my) {
@@ -319,6 +380,7 @@ class Scrubber {
   }
 
   async step(dir) {
+    if (this.playing) { this.halt(); await this.seek(this.t); }
     const { i, local } = this.locate(this.t);
     let times = await this.frameTimes(i, local);
     let cur = times.findIndex((x) => x >= local - 0.0005);
@@ -343,16 +405,125 @@ class Scrubber {
     this.opts.onMove?.(this.t);
   }
 
-  async play() {
-    const { i, local } = this.locate(this.t);
+  // ---------------------------------------------------------------- playback
+  // Plays short browser-friendly clips back to back, preparing the next one while the current one
+  // plays. The timeline playhead follows the video, so it is the progress bar.
+  toggle() { this.playing ? this.stopPlay() : this.startPlay(); }
+
+  setMuted(m) {
+    this.muted = m;
+    for (const v of this.vids) v.muted = m;
+    this.muteBtn.textContent = m ? "🔇" : "🔊";
+  }
+
+  segAt(g, dur) {
+    const { i, local } = this.locate(g);
+    const l = Math.round(local * 100) / 100;
+    const d = Math.min(dur, this.sources[i].duration - l);
+    return d < 0.1 ? null : { i, local: l, dur: Math.round(d * 100) / 100, g0: this.offsets[i] + l };
+  }
+
+  prepare(seg, v, tok) {
+    return new Promise((resolve) => {
+      const done = (ok) => { v.oncanplay = v.onerror = null; resolve(ok && tok === this.playToken ? { ...seg, v } : null); };
+      v.oncanplay = () => done(true);
+      v.onerror = () => done(false);
+      v.muted = this.muted;
+      v.src = `/api/clip?${qs({ path: this.sources[seg.i].path, t: seg.local.toFixed(2), dur: seg.dur.toFixed(2) })}`;
+      v.load();
+    });
+  }
+
+  async startPlay() {
+    if (this.playing) return;
+    if (this.t >= this.total - 0.3) this.t = 0;
+    const seg = this.segAt(this.t, 6);        // a short first clip so playback starts quickly
+    if (!seg) return;
+    this.playing = true;
+    const tok = ++this.playToken;
+    this.playBtn.textContent = "⏸ Pause";
     this.busy.textContent = "preparing preview…";
-    this.video.src = `/api/clip?${qs({ path: this.sources[i].path, t: local.toFixed(2), dur: 8 })}`;
-    this.video.classList.remove("hidden");
-    this.video.oncanplay = () => { this.busy.textContent = ""; };
-    try { await this.video.play(); } catch (e) { /* user can press play */ }
+    const first = await this.prepare(seg, this.vids[0], tok);
+    if (!first) {
+      if (tok === this.playToken) { this.halt(); this.busy.textContent = "could not play this part"; }
+      return;
+    }
+    this.busy.textContent = "";
+    this.cur = first;
+    this.vids[1].classList.add("hidden");
+    first.v.classList.remove("hidden");
+    this.fit();
+    try { await first.v.play(); } catch (e) { /* autoplay blocked: Space again */ }
+    this.prefetchNext(tok);
+    this.tick(tok);
+  }
+
+  prefetchNext(tok) {
+    const c = this.cur;
+    let i = c.i, local = c.local + c.dur;
+    if (local >= this.sources[i].duration - 0.1) { i += 1; local = 0; }
+    const seg = i < this.sources.length ? this.segAt(this.offsets[i] + local, 20) : null;
+    const other = this.vids[this.vids[0] === c.v ? 1 : 0];
+    this.next = seg ? this.prepare(seg, other, tok) : null;
+  }
+
+  async onEnded(v) {
+    if (!this.playing || !this.cur || this.cur.v !== v) return;
+    const tok = this.playToken;
+    const n = this.next ? await this.next : null;
+    if (tok !== this.playToken) return;
+    if (!n) { this.stopPlay(); return; }
+    const old = this.cur.v;
+    this.cur = n;
+    n.v.classList.remove("hidden");
+    this.fit();
+    try { await n.v.play(); } catch (e) { /* ignore */ }
+    old.classList.add("hidden");
+    this.prefetchNext(tok);
+  }
+
+  tick(tok) {
+    if (!this.playing || tok !== this.playToken) return;
+    if (this.cur) {
+      this.t = Math.min(this.cur.g0 + this.cur.v.currentTime, Math.max(0, this.total - 0.001));
+      this.tickHead();
+    }
+    requestAnimationFrame(() => this.tick(tok));
+  }
+
+  /** Stop playing without touching the picture. */
+  halt() {
+    this.playing = false;
+    this.playToken++;
+    this.next = null;
+    this.cur = null;
+    for (const v of this.vids) {
+      v.pause();
+      v.oncanplay = v.onerror = null;
+      v.removeAttribute("src");
+      v.load();
+      v.classList.add("hidden");
+    }
+    this.busy.textContent = "";
+    this.playBtn.textContent = "▶ Play";
+  }
+
+  /** Pause and show the exact frame we stopped on, ready for frame stepping. */
+  stopPlay() {
+    this.halt();
+    return this.seek(this.t);
+  }
+
+  /** Jump; keeps playing if we were playing. */
+  go(t) {
+    const was = this.playing;
+    if (was) this.halt();
+    this.t = Math.min(Math.max(0, t), Math.max(0, this.total - 0.001));
+    if (was) { this.updateInfo(); this.renderOverlay(); this.startPlay(); } else this.seek(this.t);
   }
 
   async mark(kind) {
+    if (this.playing) await this.stopPlay();
     const t = await this.exactTime();
     if (kind === "in") { this.pendingIn = t; toast(`Cut starts at ${fmt(t)} - now move to where the movie should resume and press "Resume here"`); }
     else {
@@ -916,15 +1087,19 @@ function renderMovie() {
 
   if (mv.inputs.length) {
     const prev = mv.scrubber?.t;
+    const hadFocus = mv.scrubber?.root.contains(document.activeElement);
+    const muted = mv.scrubber?.muted;
     mv.scrubber = new Scrubber(mv.inputs.map((f) => ({ path: f.path, duration: f.duration })), {
       markButtons: true,
       shape: movieShape,
+      muted,
       start: prev,
       cuts: () => mv.cuts,
       chapters: () => mv.plan?.chapters_in || joinedChapters(),
       onCut: (c) => { mv.cuts.push(c); mv.cuts.sort((a, b) => a.start - b.start); movieChanged(); },
     });
     scrubHost.append(mv.scrubber.el);
+    if (hadFocus) mv.scrubber.root.focus({ preventScroll: true });
   }
 }
 

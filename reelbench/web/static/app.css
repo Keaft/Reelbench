@@ -58,7 +58,9 @@ main { padding: 14px 16px 60px; }
 .scrub-view .busy { position: absolute; top: 8px; right: 10px; font-size: 12px; color: var(--dim); }
 .scrub-info { display: flex; gap: 14px; align-items: baseline; margin: 7px 0 5px; flex-wrap: wrap; }
 .scrub-info .time { font-size: 18px; font-variant-numeric: tabular-nums; }
-.timeline { position: relative; height: 62px; background: #0b0c0f; border-radius: 5px; cursor: pointer; overflow: hidden; }
+.tl-wrap { position: relative; }
+.zoom-tip { position: absolute; bottom: calc(100% + 12px); transform: translateX(-50%); background: rgba(0,0,0,.85); color: #fff; padding: 4px 9px; border-radius: 6px; font-size: 12px; white-space: nowrap; pointer-events: none; z-index: 5; }
+.timeline { touch-action: none; position: relative; height: 62px; background: #0b0c0f; border-radius: 5px; cursor: pointer; overflow: hidden; }
 .timeline .strip { position: absolute; inset: 0; display: flex; }
 .timeline .strip div { flex: 1; background-size: cover; background-position: center; opacity: .75; border-right: 1px solid #000; }
 .timeline .cut { position: absolute; top: 0; bottom: 0; background: var(--cut); border-left: 2px solid var(--bad); border-right: 2px solid var(--bad); }

@@ -6,6 +6,17 @@
 
 Reelbench picks up where Automatic Ripping Machine (ARM) leaves off: joining multi-disc movies, frame-accurate cuts with subtitles and chapters kept aligned, track cleanup, crop and transcode with your HandBrake presets, and TV episode identification and naming.
 
+## Scrubbing and playing
+
+The timeline under the preview is also the play bar:
+
+- **Space** plays from the playhead and pauses again; the playhead moves as the movie plays, and the next stretch is prepared in the background so playback keeps going (across discs too).
+- **← / →** step one frame (pausing first if playing), **Shift+← / →** jump 1 s, **↑ / ↓** jump 10 s (playing continues), **M** mutes.
+- **I** / **O** mark where a cut starts and where the movie resumes; marking pauses, so you can step to the exact frame and press again.
+- **Click or drag** on the timeline to move the playhead. While dragging, **move the pointer upward** for finer control, like YouTube: each step up divides the speed (1, ½, ¼, 1/10, 1/25, 1/100) and a label shows the seconds per pixel.
+
+Playback is a 480p preview made on the fly (cached), so sound and picture are for checking timing, not quality.
+
 ## Squished picture? Fix the shape
 
 DVD rips are stored at 720x480 or 720x576 and rely on a flag saying whether to show them as 4:3 or 16:9.
