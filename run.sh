@@ -46,7 +46,7 @@ MSG
 fi
 
 if command -v ffmpeg >/dev/null 2>&1 && ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx265; then
-  say "note: this ffmpeg has no libx265 encoder, so H.265 transcoding won't work (cuts and joins still do)."
+  say "note: this ffmpeg has no libx265 encoder; Reelbench will download a full build for its own use (set REELBENCH_NO_DOWNLOAD=1 to prevent that)."
 fi
 
 # no arguments, or only options, means "serve"

@@ -36,7 +36,8 @@ def make_handler(app):
     # ---------------- GET ----------------
     @get("/api/status")
     def _status(q, h):
-        return {"version": __version__,
+        from .. import ffget
+        return {"version": __version__, "ffmpeg_fetch": dict(ffget.status),
                 "tools": {n: bool(tools.find(n)) for n in
                           ("ffmpeg", "ffprobe", "mkvmerge", "mkvextract", "mkvpropedit")}}
 
@@ -315,6 +316,8 @@ def make_handler(app):
 def serve(host="127.0.0.1", port=8765, db=None, open_browser=True, lookup=None, tmdb_fetch=None, meta_fetch=None):
     store = Store(db)
     app = App(store, JobQueue(), lookup or episodes.Lookup(cache=store), tmdb_fetch, meta_fetch)
+    from .. import ffget
+    ffget.ensure_in_background()
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
     url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '') else host}:{port}/"
     print(f"Reelbench running at {url}  (Ctrl+C to stop)")

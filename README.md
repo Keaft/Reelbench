@@ -30,6 +30,13 @@ before encoding anything.
   **Resize to square pixels** for players that ignore the flag.
 - Command line: `--aspect 16:9` on `joincut` or `render` (and `--square-pixels` on `render`).
 
+## ffmpeg with H.265
+
+If your system ffmpeg is missing or lacks the `libx265` encoder, Reelbench downloads a full static build into its own
+folder (`~/.config/reelbench/bin`, nothing system-wide) in the background at startup, and uses it from then on.
+Linux (x86-64/arm64) and Windows are supported. `python3 reelbench.py get-ffmpeg` does it by hand;
+set `REELBENCH_NO_DOWNLOAD=1` to prevent it, or `REELBENCH_FFMPEG` to use your own build.
+
 ## Inbox: watch a folder
 
 Choose a folder to **watch** once; Reelbench remembers it, rescans when you open the tab (and every

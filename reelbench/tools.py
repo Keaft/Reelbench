@@ -32,6 +32,12 @@ def find(name):
     if env and os.environ.get(env):
         return os.environ[env]
 
+    if name in ("ffmpeg", "ffprobe"):          # a downloaded full build beats a system one that lacks x265
+        from . import ffget
+        m = ffget.managed(name)
+        if m:
+            return m
+
     found = shutil.which(name)
     if found:
         return found

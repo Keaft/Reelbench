@@ -207,6 +207,8 @@ def make_parser():
     sc.add_argument("folder", help="Folder containing Movies/ and Shows/ (or one of them).")
     sc.set_defaults(func=cmd_scan)
 
+    gf = sub.add_parser("get-ffmpeg", help="Download a full ffmpeg (with H.265) for Reelbench to use.")
+    gf.set_defaults(func=cmd_get_ffmpeg)
     pr = sub.add_parser("probe", help="Show tracks and chapters of media files.")
     pr.add_argument("files", nargs="+")
     pr.set_defaults(func=cmd_probe)
@@ -257,6 +259,16 @@ Examples:
     rd.add_argument("--rf", type=float, help="Override RF/CRF quality.")
     rd.set_defaults(func=cmd_render, no_snap=True)
     return p
+
+
+def cmd_get_ffmpeg(args):
+    from . import ffget
+    if not ffget.needed():
+        print("ffmpeg with H.265 support is already available.")
+        return 0
+    ok = ffget.fetch()
+    print(ffget.status["message"])
+    return 0 if ok else 1
 
 
 def main(argv=None):

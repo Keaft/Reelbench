@@ -1640,7 +1640,16 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") $("#modal").classList.add("hidden");
 });
 
+async function watchFfmpeg() {
+  const st = await api("/api/status").catch(() => null);
+  const f = st?.ffmpeg_fetch;
+  if (!f || f.state === "idle") return;
+  if (f.state === "working") { toast(f.message); setTimeout(watchFfmpeg, 4000); }
+  else toast(f.message, f.state !== "done");
+}
+
 (async function boot() {
+  watchFfmpeg();
   state.settings = await api("/api/settings").catch(() => null);
   showTab((location.hash || "#inbox").slice(1));
   pollJobs();
