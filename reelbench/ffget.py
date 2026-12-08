@@ -40,7 +40,7 @@ def managed(name):
 
 def has_encoder(ffmpeg, enc="libx265"):
     try:
-        out = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=20).stdout
+        out = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         return False
     return enc in out

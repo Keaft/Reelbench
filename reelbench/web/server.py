@@ -3,6 +3,7 @@
 import json
 import mimetypes
 import re
+import subprocess
 import traceback
 import webbrowser
 from http import HTTPStatus
@@ -272,7 +273,7 @@ def make_handler(app):
             except Forbidden as e:
                 self.send_json({"error": str(e)}, 403)
             except (KeyError, ValueError, FileNotFoundError, FileExistsError, RuntimeError,
-                    tools.ToolMissing) as e:
+                    tools.ToolMissing, subprocess.CalledProcessError) as e:
                 self.send_json({"error": str(e) or e.__class__.__name__}, 400)
             except (BrokenPipeError, ConnectionResetError):
                 pass

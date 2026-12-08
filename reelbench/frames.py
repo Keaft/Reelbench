@@ -80,9 +80,15 @@ def frame(path, t, width=960):
         if not out.exists():
             seek = max(0.0, t - 3.0)
             vf = f"{_deint(path)}select='gte(t\\,{t - 0.0005:.6f})',scale={width}:-2"
-            tools.run([tools.require("ffmpeg"), "-v", "error", "-y", "-copyts", "-ss", f"{seek:.3f}",
+            ff = tools.require("ffmpeg")
+            tools.run([ff, "-v", "error", "-y", "-copyts", "-ss", f"{seek:.3f}",
                        "-i", str(path), "-map", "0:v:0", "-vf", vf, "-frames:v", "1",
-                       "-q:v", "3", str(out)])
+                       "-q:v", "3", str(out)], check=False)
+            if not out.exists():
+                # t is at or past the last frame: show the last frame instead
+                tools.run([ff, "-v", "error", "-y", "-sseof", "-3",
+                           "-i", str(path), "-map", "0:v:0", "-vf", f"{_deint(path)}scale={width}:-2",
+                           "-update", "1", "-q:v", "3", str(out)])
     return out.read_bytes()
 
 

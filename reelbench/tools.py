@@ -73,7 +73,7 @@ def run_streaming(cmd, on_line=None, on_err=None, cancel=None):
     import threading
 
     proc = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, bufsize=1,
+                            stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, bufsize=1,
                             errors="replace")
 
     def pump(stream, cb):
@@ -101,6 +101,7 @@ def run(cmd, capture=True, check=True):
     return subprocess.run(
         [str(c) for c in cmd],
         capture_output=capture,
+        stdin=subprocess.DEVNULL,       # ffmpeg otherwise grabs the terminal and leaves it without echo
         text=True,
         check=check,
     )

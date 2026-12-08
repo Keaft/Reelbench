@@ -53,4 +53,9 @@ fi
 if [ $# -eq 0 ] || [ "${1#-}" != "$1" ]; then
   set -- serve "$@"
 fi
-exec python3 reelbench.py "$@"
+# put the terminal back as it was even if something we started changed it (no echo after Ctrl+C)
+if [ -t 0 ]; then
+  _saved_tty=$(stty -g 2>/dev/null)
+  trap '[ -n "$_saved_tty" ] && stty "$_saved_tty" 2>/dev/null' EXIT
+fi
+python3 reelbench.py "$@"
