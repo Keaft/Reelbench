@@ -139,6 +139,46 @@ def adapt_plan(plan, track_list):
     return new
 
 
+def match_plan(plan, track_list):
+    """Carry the user's choices onto a file whose layout differs (e.g. disc 2 of a raw re-rip).
+
+    Every track the plan keeps is paired with the closest unused track of the same type in the target
+    (language, channels, codec, name, commentary-ness); tracks that nobody paired with are not kept.
+    Returns (plan_for_target, notes)."""
+    from .joincut import _norm_lang
+    target = [spec_from_track(t) for t in track_list]
+    used, notes = set(), []
+    new = {"tracks": target, "chapters": plan.get("chapters", True), "tags": plan.get("tags", False)}
+    for s_ in target:
+        s_["keep"] = False
+    for want in [t for t in plan["tracks"] if t["keep"]]:
+        best, best_score = None, -1
+        for c in target:
+            if c["type"] != want["type"] or c["id"] in used:
+                continue
+            score = 0
+            score += 4 if _norm_lang(c["language"]) == _norm_lang(want["language"]) else 0
+            score += 3 if c["channels"] == want["channels"] else 0
+            score += 3 if want["type"] == "subtitles" and c.get("sub_kind") == want.get("sub_kind") else 0
+            score += 2 if (c["codec"] or "").lower() == (want["codec"] or "").lower() else 0
+            score += 2 if _is_commentary(c) == _is_commentary(want) else 0
+            score += 1 if c["name"] == want["name"] else 0
+            if score > best_score:
+                best, best_score = c, score
+        if best is None:
+            notes.append(f"no {want['type']} track like {want['language']} {want['codec']} to match")
+            continue
+        used.add(best["id"])
+        best["keep"] = True
+        for k in ("default", "forced", "name"):
+            best[k] = want[k]
+        if (best["channels"] != want["channels"] or _norm_lang(best["language"]) != _norm_lang(want["language"])) \
+                and want["type"] == "audio":
+            notes.append(f"matched {want['codec']} {want['channels']}ch {want['language']} to "
+                         f"{best['codec']} {best['channels']}ch {best['language']}")
+    return new, notes
+
+
 def kept(plan, kind=None):
     return [t for t in plan["tracks"] if t["keep"] and (kind is None or t["type"] == kind)]
 

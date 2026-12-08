@@ -266,10 +266,11 @@ def build_plan(job):
         kept_tracks, dropped_tracks = [], []
         for n, info in enumerate(infos):
             dp = tracks_mod.adapt_plan(job.track_plan, info.tracks)
-            if dp is None:
-                raise ValueError(
-                    f"Disc {n + 1} ({info.path.name}) has a different track layout than disc 1, "
-                    "so the same track choices can't be applied to it.")
+            if dp is None:       # different layout (typical for raw re-rips): pair up the equivalent tracks
+                dp, notes = tracks_mod.match_plan(job.track_plan, info.tracks)
+                warnings.append(f"Disc {n + 1} ({info.path.name}) has a different track layout than disc 1; "
+                                "its matching tracks were chosen automatically" +
+                                (": " + "; ".join(notes) if notes else "."))
             disc_plans.append(dp)
             keep_ids = {t["id"] for t in dp["tracks"] if t["keep"]}
             kept_tracks.append([t for t in info.tracks if t.id in keep_ids])
@@ -282,9 +283,11 @@ def build_plan(job):
                              for t in info.tracks], "chapters": True, "tags": True}
             disc_plans.append(dp)
 
-    first_sig = [t.signature() for t in kept_tracks[0]]
+    loose = getattr(job, "loose_audio", False)     # re-encoding: sources needn't share a codec
+    sigf = (lambda t: (t.type, t.signature()[1:] if t.type == "subtitles" else None)) if loose else (lambda t: t.signature())
+    first_sig = [sigf(t) for t in kept_tracks[0]]
     for i, k in enumerate(kept_tracks[1:], start=1):
-        sig = [t.signature() for t in k]
+        sig = [sigf(t) for t in k]
         if sig != first_sig:
             a = "\n      ".join(t.describe() for t in kept_tracks[0])
             b = "\n      ".join(t.describe() for t in k)

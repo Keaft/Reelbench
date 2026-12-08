@@ -112,6 +112,7 @@ def default_source_plan(info, prof):
 
 def build(job, prof, crop_arg=None, log=print, audio_outputs=None):
     job.snap = "frame"  # cut exactly at the start of a real frame
+    job.loose_audio = True   # we re-encode the audio, so discs may carry different source codecs
     if not job.tracks.languages and prof.audio_languages:
         job.tracks.languages = list(prof.audio_languages)
     if job.tracks.subtitle_languages is None and prof.subtitle_languages:
