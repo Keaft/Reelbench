@@ -8,6 +8,8 @@ Reelbench picks up where Automatic Ripping Machine (ARM) leaves off: joining mul
 
 ## Scrubbing and playing
 
+
+Playback **skips over cut sections** by default; untick **Skip cuts** next to the play button to watch them as normal. Scrubbing or stepping into a cut always works.
 The timeline under the preview is also the play bar:
 
 - **Space** plays from the playhead and pauses again; the playhead moves as the movie plays, and the next stretch is prepared in the background so playback keeps going (across discs too).

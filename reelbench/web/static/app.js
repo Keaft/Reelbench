@@ -151,6 +151,7 @@ class Scrubber {
     this.playing = false;
     this.playToken = 0;
     this.muted = !!opts.muted;
+    this.skipCuts = opts.skipCuts !== false;       // play over cut sections unless turned off
     this.el = this.build();
     const box = this.el.querySelector(".scrub-view");
     this.img.addEventListener("load", () => this.fit());
@@ -249,6 +250,8 @@ class Scrubber {
         this.timeBox,
         this.playBtn = btn("▶ Play", () => this.toggle(), "Space"),
         this.muteBtn = btn(this.muted ? "🔇" : "🔊", () => this.setMuted(!this.muted), "Mute  [M]"),
+        this.opts.cuts ? h("label", { class: "inline", title: "While playing, jump over the cut sections. Turn off to hear and see them." },
+          h("input", { type: "checkbox", checked: this.skipCuts, onchange: (e) => { this.skipCuts = e.target.checked; } }), "Skip cuts") : null,
         ...extra),
       h("div", { class: "kbd" }, "Keys: Space play/pause · ←/→ frame · Shift+←/→ 1s · ↑/↓ 10s · drag the timeline upward for fine scrubbing",
         this.opts.markButtons ? " · I cut from here · O resume here" : ""));
@@ -437,6 +440,11 @@ class Scrubber {
   async startPlay() {
     if (this.playing) return;
     if (this.t >= this.total - 0.3) this.t = 0;
+    const jump = this.skipCuts ? this.cutEnd(this.t) : null;
+    if (jump !== null) {
+      if (jump >= this.total - 0.3) { toast("Everything from here to the end is cut."); return; }
+      this.t = jump;
+    }
     const seg = this.segAt(this.t, 6);        // a short first clip so playback starts quickly
     if (!seg) return;
     this.playing = true;
@@ -482,10 +490,32 @@ class Scrubber {
     this.prefetchNext(tok);
   }
 
+  /** If t is inside a cut (or a chain of touching cuts), where the movie resumes. */
+  cutEnd(t) {
+    let end = null, at = t;
+    for (;;) {
+      const c = (this.opts.cuts?.() || []).find((c) => at >= c.start - 0.02 && at < c.end - 0.001);
+      if (!c) return end;
+      end = at = c.end;
+    }
+  }
+
+  skipTo(end) {
+    const c = this.cur;
+    if (end >= this.total - 0.05) { this.t = this.total; return this.stopPlay(); }
+    if (c && end >= c.g0 && end < c.g0 + c.dur - 0.3) {     // inside the clip we already have: just hop
+      c.v.currentTime = end - c.g0;
+      this.t = end;
+      this.tickHead();
+    } else this.go(end);
+  }
+
   tick(tok) {
     if (!this.playing || tok !== this.playToken) return;
     if (this.cur) {
       this.t = Math.min(this.cur.g0 + this.cur.v.currentTime, Math.max(0, this.total - 0.001));
+      const end = this.skipCuts ? this.cutEnd(this.t) : null;
+      if (end !== null) { this.skipTo(end); if (!this.playing || tok !== this.playToken) return; }
       this.tickHead();
     }
     requestAnimationFrame(() => this.tick(tok));
@@ -1093,6 +1123,7 @@ function renderMovie() {
       markButtons: true,
       shape: movieShape,
       muted,
+      skipCuts: mv.scrubber ? mv.scrubber.skipCuts : true,
       start: prev,
       cuts: () => mv.cuts,
       chapters: () => mv.plan?.chapters_in || joinedChapters(),
