@@ -149,6 +149,8 @@ class App:
 
     def info(self, path):
         p = self.check(path)
+        if not p.exists():
+            raise FileNotFoundError(f"{p.name} no longer exists. Remove it from the list.")
         return self._info(str(p), p.stat().st_mtime)
 
     def probe(self, path):
@@ -255,6 +257,10 @@ class App:
                 out.append(self.probe(str(pp)))
         return out
 
+    def tv_exists(self, paths):
+        """Which of these files have disappeared (deleted or moved while you were working)?"""
+        return {"missing": [p for p in paths if not Path(p).exists()]}
+
     def tv_episodes(self, show_id):
         show = self._show(show_id)
         eps = self._episodes(show_id)
@@ -264,7 +270,7 @@ class App:
     def tv_suggest(self, files, show_id, start_id=None):
         eps = self._episodes(show_id)
         used = self.store.used_episodes(int(show_id))
-        files = [{"path": f["path"], "duration": f["duration"]} for f in files]
+        files = [{"path": f["path"], "duration": f["duration"]} for f in files if Path(f["path"]).exists()]
         return ep_mod.suggest(files, eps, used_ids=set(used), start_id=start_id)
 
     def tv_preview(self, data):
@@ -279,7 +285,10 @@ class App:
         for f in data["files"]:
             a = assignments.get(f["path"], {})
             ids = [i for i in a.get("episodes", []) if i in eps]
-            row = {"path": f["path"], "name": Path(f["path"]).name, "skip": not ids}
+            gone = not Path(f["path"]).exists()
+            if gone:
+                ids = []
+            row = {"path": f["path"], "name": Path(f["path"]).name, "skip": not ids, "missing": gone}
             if ids:
                 chosen = [eps[i] for i in ids]
                 rel = ep_mod.episode_relpath(show["name"], show.get("year"), chosen)

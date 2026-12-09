@@ -171,6 +171,10 @@ def make_handler(app):
     def _tv_files(b, h):
         return app.tv_files(b["paths"])
 
+    @post("/api/tv/exists")
+    def _tv_exists(b, h):
+        return app.tv_exists(b["paths"])
+
     @post("/api/tv/suggest")
     def _tv_suggest(b, h):
         return app.tv_suggest(b["files"], int(b["show_id"]), b.get("start_id"))

@@ -80,7 +80,7 @@ table.grid tr.off td { opacity: .45; }
 table.grid input[type=text] { width: 100%; min-width: 60px; }
 table.grid td.narrow, table.grid th.narrow { width: 1%; white-space: nowrap; }
 
-.filelist .file { display: grid; grid-template-columns: 112px 1fr; gap: 10px; padding: 7px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 7px; cursor: pointer; background: var(--panel2); }
+.filelist .file { display: grid; grid-template-columns: 112px 1fr auto; gap: 10px; padding: 7px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 7px; cursor: pointer; background: var(--panel2); }
 .filelist .file.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
 .filelist .file img { width: 112px; aspect-ratio: 16/9; object-fit: cover; border-radius: 4px; background: #000; }
 .file .name { font-weight: 600; word-break: break-all; }

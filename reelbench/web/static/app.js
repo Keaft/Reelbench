@@ -904,12 +904,14 @@ function fileCard(f) {
   const edited = plan && JSON.stringify(plan) !== JSON.stringify(f.plan);
   return h("div", { class: "file" + (tv.sel === f.path ? " sel" : ""), onclick: () => { tv.sel = f.path; renderTv(); } },
     h("img", { src: `/api/thumb?${qs({ path: f.path, t: Math.min(25, f.duration * 0.05).toFixed(1) })}`, loading: "lazy" }),
-    h("div", {},
+    h("div", { class: "grow" },
       h("div", { class: "name" }, base(f.path)),
       h("div", { class: "dim" }, `${fmt(f.duration, false)} · ${(f.size / 1e9).toFixed(2)} GB`,
         edited ? h("span", { title: "custom track choices" }, " · tracks edited") : null),
       h("div", { class: "chips" }, ...chips),
-      a?.why ? h("div", { class: "why" }, a.why) : null));
+      a?.why ? h("div", { class: "why" }, a.why) : null),
+    h("button", { class: "small", title: "Take this title out of the list (the file is not deleted)",
+      onclick: (ev) => { ev.stopPropagation(); removeTvFile(f.path); } }, "✕"));
 }
 
 function compareCard(f) {
@@ -1025,7 +1027,29 @@ async function searchShow() {
   if (!res.length) toast("No shows found", true);
 }
 
+/** Drop files that were deleted or moved behind our back, so one missing file never blocks the rest. */
+async function pruneMissingTv({ quiet = false } = {}) {
+  const tv = state.tv;
+  if (!tv?.files?.length) return;
+  const { missing } = await api("/api/tv/exists", { paths: tv.files.map((f) => f.path) }).catch(() => ({ missing: [] }));
+  if (!missing.length) return;
+  for (const p of missing) removeTvFile(p, true);
+  if (!quiet) toast(`${missing.length} file${missing.length === 1 ? " is" : "s are"} gone from disk and ${missing.length === 1 ? "was" : "were"} removed from the list.`);
+  renderTv(); autosave("tv");
+}
+
+/** Take a title out of this job's list (the file on disk is left alone). */
+function removeTvFile(path, silent = false) {
+  const tv = state.tv;
+  tv.files = tv.files.filter((f) => f.path !== path);
+  delete tv.assignments[path]; delete tv.plans[path];
+  if (tv.sel === path) tv.sel = tv.files[0]?.path ?? null;
+  tv.preview = null;
+  if (!silent) { renderTv(); autosave("tv"); }
+}
+
 async function suggest() {
+  await pruneMissingTv();
   const tv = state.tv;
   const r = await api("/api/tv/suggest", { files: tv.files, show_id: tv.show.id, start_id: tv.startId });
   tv.assignments = r;
@@ -1034,6 +1058,7 @@ async function suggest() {
 }
 
 async function previewTv() {
+  await pruneMissingTv();
   const tv = state.tv;
   tv.preview = await api("/api/tv/preview", { show: tv.show, files: tv.files, assignments: tv.assignments, plans: tv.plans });
   renderTv();
@@ -1053,7 +1078,9 @@ function previewTable(p) {
 }
 
 async function applyTv() {
+  await pruneMissingTv();
   const tv = state.tv;
+  if (!tv.files.length) return toast("No files left to process.", true);
   await saveProject("tv", true);
   const job = await api("/api/tv/apply", { show: tv.show, files: tv.files, assignments: tv.assignments, plans: tv.plans, project_id: tv.id });
   toast(`Started: ${job.title}`);
@@ -1798,7 +1825,7 @@ function showTab(tab) {
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("hidden", s.id !== `tab-${tab}`));
   if (tab === "inbox") guard(async () => { renderInbox(); if (state.settings?.inbox || state.inbox.data?.root) { await loadLibrary(null, { quiet: true }); renderInbox(); } startInboxTimer(); });
-  if (tab === "tv") renderTv();
+  if (tab === "tv") { renderTv(); guard(() => pruneMissingTv()); }
   if (tab === "movie") renderMovie();
   if (tab === "jobs") pollJobs();
   if (tab === "settings") guard(renderSettings);
@@ -1806,6 +1833,7 @@ function showTab(tab) {
   location.hash = tab;
 }
 
+window.addEventListener("focus", () => { if (currentTab() === "tv") guard(() => pruneMissingTv()); });
 document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") $("#modal").classList.add("hidden");
