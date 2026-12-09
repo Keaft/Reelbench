@@ -16,6 +16,13 @@ from pathlib import Path
 
 from . import tools
 
+# Blu-ray remuxes are big and slow to decode: never run more than a few preview jobs at once,
+# or a flurry of scrubbing requests drags every one of them out.
+_thumb_slots = threading.BoundedSemaphore(3)
+_frame_slots = threading.BoundedSemaphore(2)
+_clip_slots = threading.BoundedSemaphore(1)
+_NOEXTRA = ["-an", "-sn", "-dn"]          # don't open audio/subtitle/data streams for a picture
+
 _info_cache = {}
 _locks = {}
 _locks_guard = threading.Lock()
@@ -81,14 +88,16 @@ def frame(path, t, width=960):
             seek = max(0.0, t - 3.0)
             vf = f"{_deint(path)}select='gte(t\\,{t - 0.0005:.6f})',scale={width}:-2"
             ff = tools.require("ffmpeg")
-            tools.run([ff, "-v", "error", "-y", "-copyts", "-ss", f"{seek:.3f}",
-                       "-i", str(path), "-map", "0:v:0", "-vf", vf, "-frames:v", "1",
-                       "-q:v", "3", str(out)], check=False)
-            if not out.exists():
-                # t is at or past the last frame: show the last frame instead
-                tools.run([ff, "-v", "error", "-y", "-sseof", "-3",
-                           "-i", str(path), "-map", "0:v:0", "-vf", f"{_deint(path)}scale={width}:-2",
-                           "-update", "1", "-q:v", "3", str(out)])
+            with _frame_slots:
+                tools.run([ff, "-v", "error", "-y", "-copyts", "-ss", f"{seek:.3f}",
+                           "-i", str(path), *_NOEXTRA, "-map", "0:v:0", "-vf", vf, "-frames:v", "1",
+                           "-q:v", "3", str(out)], check=False)
+                if not out.exists():
+                    # t is at or past the last frame: show the last frame instead
+                    tools.run([ff, "-v", "error", "-y", "-sseof", "-3",
+                               "-i", str(path), *_NOEXTRA, "-map", "0:v:0",
+                               "-vf", f"{_deint(path)}scale={width}:-2",
+                               "-update", "1", "-q:v", "3", str(out)])
     return out.read_bytes()
 
 
@@ -101,10 +110,11 @@ def thumb(path, t, width=192):
     out.parent.mkdir(exist_ok=True)
     with _lock_for(k):
         if not out.exists():
-            tools.run([tools.require("ffmpeg"), "-v", "error", "-y", "-ss", f"{max(0, t):.3f}",
-                       "-noaccurate_seek", "-i", str(path), "-map", "0:v:0",
-                       "-vf", f"{_deint(path)}scale={width}:-2", "-frames:v", "1",
-                       "-q:v", "5", str(out)])
+            with _thumb_slots:
+                if not out.exists():
+                    tools.run([tools.require("ffmpeg"), "-v", "error", "-y", "-ss", f"{max(0, t):.3f}",
+                               "-noaccurate_seek", "-i", str(path), *_NOEXTRA, "-map", "0:v:0",
+                               "-vf", f"scale={width}:-2", "-frames:v", "1", "-q:v", "5", str(out)])
     return out.read_bytes()
 
 
@@ -135,12 +145,14 @@ def clip(path, t, duration=8.0, audio_index=0):
             tmp = out.with_suffix(".part.mp4")
             vi = video_info(path)
             rel = max(0.0, t - vi["start"])
-            tools.run([tools.require("ffmpeg"), "-v", "error", "-y", "-ss", f"{rel:.3f}",
-                       "-i", str(path), "-t", f"{duration:.2f}",
-                       "-map", "0:v:0", "-map", f"0:a:{audio_index}?",
-                       "-vf", f"{_deint(path)}scale=-2:'min(480,ih)'",
-                       "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p",
-                       "-c:a", "aac", "-ac", "2", "-b:a", "128k", "-movflags", "+faststart",
-                       str(tmp)])
+            deint = "yadif=mode=send_frame," if video_info(path)["interlaced"] else ""   # cheaper than bwdif
+            with _clip_slots:
+                tools.run([tools.require("ffmpeg"), "-v", "error", "-y", "-ss", f"{rel:.3f}",
+                           "-i", str(path), "-t", f"{duration:.2f}", "-sn", "-dn",
+                           "-map", "0:v:0", "-map", f"0:a:{audio_index}?",
+                           "-vf", f"{deint}scale=-2:'min(432,ih)'",
+                           "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
+                           "-c:a", "aac", "-ac", "2", "-b:a", "96k", "-movflags", "+faststart",
+                           str(tmp)])
             tmp.replace(out)
     return out

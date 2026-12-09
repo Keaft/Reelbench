@@ -9,6 +9,11 @@ Reelbench picks up where Automatic Ripping Machine (ARM) leaves off: joining mul
 ## Scrubbing and playing
 
 
+Hover over the timeline for a small picture of that moment; the same bubble follows you while dragging.
+In the TV tab, an **Opening** strip under the viewer shows the first minutes of the selected title (episode title
+cards, opening narration); click a picture to jump there. Previews are throttled and only the newest request is
+loaded, so scrubbing through big Blu-ray remuxes stays responsive.
+
 Playback **skips over cut sections** by default; untick **Skip cuts** next to the play button to watch them as normal. Scrubbing or stepping into a cut always works.
 The timeline under the preview is also the play bar:
 

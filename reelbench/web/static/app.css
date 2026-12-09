@@ -152,3 +152,11 @@ label.inline { display: inline-flex; gap: 6px; align-items: center; }
 .empty { text-align: center; padding: 40px 12px; }
 
 .num { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+
+.preview-bubble { position: absolute; bottom: calc(100% + 8px); transform: translateX(-50%); background: #000; border: 1px solid var(--line); border-radius: 6px; padding: 3px; z-index: 6; pointer-events: none; text-align: center; }
+.preview-bubble img { display: block; width: 180px; min-height: 60px; background: #111; border-radius: 3px; }
+.preview-bubble .mono { font-size: 12px; padding-top: 2px; }
+.opening { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin-top: 8px; }
+.opening figure { margin: 0; cursor: pointer; }
+.opening img { width: 100%; display: block; border-radius: 4px; background: #111; min-height: 60px; }
+.opening figcaption { font-size: 11px; color: var(--dim); text-align: center; }

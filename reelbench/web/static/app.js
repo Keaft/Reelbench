@@ -136,6 +136,21 @@ function movieShape() {
   return (v.width / v.height) * target * (ch / cw);
 }
 
+/** Load pictures one at a time, always the newest request: stale ones are skipped so a fast drag can't queue up work. */
+function latestLoader(apply) {
+  let busy = false, want = null;
+  const pump = () => {
+    if (busy || !want) return;
+    const w = want; want = null; busy = true;
+    const im = new Image();
+    const done = (ok) => { busy = false; if (ok) apply(w); pump(); };
+    im.onload = () => done(true);
+    im.onerror = () => done(false);
+    im.src = w.url;
+  };
+  return (url, meta) => { want = { url, meta }; pump(); };
+}
+
 class Scrubber {
   /** sources: [{path, duration}] joined end to end. */
   constructor(sources, opts = {}) {
@@ -152,6 +167,9 @@ class Scrubber {
     this.playToken = 0;
     this.muted = !!opts.muted;
     this.skipCuts = opts.skipCuts !== false;       // play over cut sections unless turned off
+    this.shownTok = 0;
+    this.loadThumb = latestLoader((w) => { if (w.meta >= this.shownTok) this.img.src = w.url; });
+    this.loadBubble = latestLoader((w) => { this.bubImg.src = w.url; });
     this.el = this.build();
     const box = this.el.querySelector(".scrub-view");
     this.img.addEventListener("load", () => this.fit());
@@ -178,6 +196,9 @@ class Scrubber {
       return v;
     });
     this.tip = h("div", { class: "zoom-tip hidden" });
+    this.bubImg = h("img", { alt: "" });
+    this.bubTime = h("div", { class: "mono" });
+    this.bubble = h("div", { class: "preview-bubble hidden" }, this.bubImg, this.bubTime);
     this.timeEl = h("span", { class: "time mono" });
     this.whereEl = h("span", { class: "dim" });
     this.strip = h("div", { class: "strip" });
@@ -203,15 +224,25 @@ class Scrubber {
       if (this.playing) this.halt();
       this.seek(drag.t, true);
     });
+    const showBubble = (e, t) => {
+      const wr = this.tlWrap.getBoundingClientRect();
+      const { i, local } = this.locate(t);
+      this.bubTime.textContent = fmt(t, false);
+      this.bubble.style.left = `${Math.min(Math.max(90, e.clientX - wr.left), wr.width - 90)}px`;
+      this.bubble.classList.remove("hidden");
+      this.loadBubble(`/api/thumb?${qs({ path: this.sources[i].path, t: (Math.round(local / 2) * 2).toFixed(1), w: 240 })}`);
+    };
+    this.timeline.addEventListener("pointerleave", () => { if (!drag) this.bubble.classList.add("hidden"); });
     this.timeline.addEventListener("pointermove", (e) => {
-      if (!drag) return;
+      if (!drag) { showBubble(e, absT(e)); return; }
       const r = rect();
       const dy = Math.max(0, r.top - e.clientY);
       const f = TIERS.reduce((acc, [d, k]) => (dy >= d ? k : acc), 1);
       if (f !== drag.f) { drag.f = f; drag.x = e.clientX; drag.t = this.t; }   // keep the playhead where it is
       this.seek(f === 1 ? absT(e) : clampT(drag.t + (e.clientX - drag.x) / r.width * this.total * f), true);
-      if (f === 1) this.tip.classList.add("hidden");
+      if (f === 1) { this.tip.classList.add("hidden"); showBubble(e, absT(e)); }
       else {
+        this.bubble.classList.add("hidden");
         const wr = this.tlWrap.getBoundingClientRect();
         this.tip.textContent = `Fine scrubbing ×${f}  ·  ${(this.total * f / r.width).toFixed(2)} s per pixel`;
         this.tip.style.left = `${Math.min(Math.max(80, e.clientX - wr.left), wr.width - 80)}px`;
@@ -223,12 +254,13 @@ class Scrubber {
       const resume = drag.wasPlaying;
       drag = null;
       this.tip.classList.add("hidden");
+      this.bubble.classList.add("hidden");
       this.seek(this.t);
       if (resume) this.startPlay();
     };
     this.timeline.addEventListener("pointerup", endDrag);
     this.timeline.addEventListener("pointercancel", endDrag);
-    this.tlWrap = h("div", { class: "tl-wrap" }, this.timeline, this.tip);
+    this.tlWrap = h("div", { class: "tl-wrap" }, this.timeline, this.tip, this.bubble);
 
     const btn = (label, fn, title) => h("button", { class: "small", title, onclick: fn }, label);
     const extra = this.opts.markButtons ? [
@@ -328,9 +360,9 @@ class Scrubber {
     const { i, local } = this.locate(this.t);
     const my = ++this.token;
     if (fast) {
-      this.img.src = `/api/thumb?${qs({ path: this.sources[i].path, t: local.toFixed(1), w: 640 })}`;
+      this.loadThumb(`/api/thumb?${qs({ path: this.sources[i].path, t: local.toFixed(1), w: 640 })}`, my);
       clearTimeout(this._deb);
-      this._deb = setTimeout(() => { if (my === this.token) this.loadExact(my); }, 220);
+      this._deb = setTimeout(() => { if (my === this.token) this.loadExact(my); }, 350);
     } else {
       this.loadExact(my);
     }
@@ -360,7 +392,7 @@ class Scrubber {
     this.busy.textContent = "decoding…";
     const url = `/api/frame?${qs({ path: this.sources[i].path, t: local.toFixed(4), w: 960 })}`;
     const im = new Image();
-    im.onload = () => { if (my === this.token) { this.img.src = url; this.busy.textContent = ""; } };
+    im.onload = () => { if (my === this.token) { this.shownTok = my; this.img.src = url; this.busy.textContent = ""; } };
     im.onerror = () => { if (my === this.token) this.busy.textContent = "could not decode frame"; };
     im.src = url;
   }
@@ -839,8 +871,18 @@ function renderTv() {
       chapters: () => selFile.chapters || [],
       start: Math.min(selFile.duration * 0.25, 120),
     });
-    scrubHost.append(tv.scrubber.el);
+    scrubHost.append(tv.scrubber.el, openingStrip(selFile, tv.scrubber));
   }
+}
+
+/** The first minute or two, as pictures: episode title cards and opening narration usually show who this is. */
+function openingStrip(f, scrubber) {
+  const times = [3, 10, 20, 35, 55, 90, 150].filter((t) => t < f.duration - 1);
+  return h("div", {},
+    h("div", { class: "dim", style: "margin-top:10px" }, "Opening of this title (click a picture to jump there)"),
+    h("div", { class: "opening" }, ...times.map((t) => h("figure", { onclick: () => scrubber.seek(t) },
+      h("img", { src: `/api/thumb?${qs({ path: f.path, t, w: 320 })}`, loading: "lazy" }),
+      h("figcaption", {}, fmt(t, false))))));
 }
 
 function fileCard(f) {
@@ -861,7 +903,7 @@ function fileCard(f) {
   const plan = tv.plans[f.path];
   const edited = plan && JSON.stringify(plan) !== JSON.stringify(f.plan);
   return h("div", { class: "file" + (tv.sel === f.path ? " sel" : ""), onclick: () => { tv.sel = f.path; renderTv(); } },
-    h("img", { src: `/api/thumb?${qs({ path: f.path, t: (f.duration * 0.3).toFixed(1) })}`, loading: "lazy" }),
+    h("img", { src: `/api/thumb?${qs({ path: f.path, t: Math.min(25, f.duration * 0.05).toFixed(1) })}`, loading: "lazy" }),
     h("div", {},
       h("div", { class: "name" }, base(f.path)),
       h("div", { class: "dim" }, `${fmt(f.duration, false)} · ${(f.size / 1e9).toFixed(2)} GB`,
