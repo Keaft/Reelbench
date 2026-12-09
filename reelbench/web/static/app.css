@@ -150,3 +150,5 @@ label.inline { display: inline-flex; gap: 6px; align-items: center; }
 .link { cursor: pointer; text-decoration: underline; margin-right: 12px; }
 .notice { border-color: var(--accent2); }
 .empty { text-align: center; padding: 40px 12px; }
+
+.num { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }

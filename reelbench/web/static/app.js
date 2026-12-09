@@ -1527,6 +1527,11 @@ function section(label, list) {
     list.length ? h("div", { class: "tlist" }, ...list.map(titleRow)) : h("p", { class: "dim" }, "None."));
 }
 
+function lengthOf(g) {
+  const ss = g.candidates.map((p) => state.inbox.summaries[p]);
+  return ss.every((x) => x && !x.error) ? ss.reduce((a, x) => a + x.duration, 0) : 0;
+}
+
 function titleRow(g) {
   const ib = state.inbox, open = ib.open.has(g.key);
   const toggle = () => { open ? ib.open.delete(g.key) : ib.open.add(g.key); renderInbox(); };
@@ -1535,12 +1540,17 @@ function titleRow(g) {
     h("div", { class: "thead", onclick: toggle },
       h("span", { class: "chev" }, open ? "▾" : "▸"),
       h("span", { class: "grow" }, g.title),
-      h("span", { class: "dim" }, `${discs} ${g.kind === "show" ? (discs === 1 ? "file" : "files") : (discs === 1 ? "file" : "discs")} · ${gb(g.total_size)}`)),
+      h("span", { class: "dim" }, `${discs} ${g.kind === "show" ? (discs === 1 ? "file" : "files") : (discs === 1 ? "file" : "discs")}` +
+        (open && lengthOf(g) ? ` · ${dur(lengthOf(g))}` : "") + ` · ${gb(g.total_size)}`)),
     open ? titleBody(g) : null);
 }
 
+const fileLength = (p) => { const s = state.inbox.summaries[p]; return s ? (s.error ? "?" : dur(s.duration)) : "…"; };
+
 function titleBody(g) {
   const ib = state.inbox;
+  prefetchSummaries(g.candidates);
+  if (ib.extras.has(g.key)) prefetchSummaries(g.folders.flatMap((fo) => fo.files.map((f) => f.path)));
   const sel = new Set(ib.sel[g.key] || []);
   const toggleSel = (p, on) => { on ? sel.add(p) : sel.delete(p); ib.sel[g.key] = [...sel]; };
   const nm = inboxName(g);
@@ -1557,7 +1567,8 @@ function titleBody(g) {
       }) }, ob ? "▾" : "▸"),
       h("span", { class: "mono grow", title: f.path }, base(f.path)),
       h("span", { class: "dim" }, f.role + (f.disc_tag ? ` · ${f.disc_tag}` : "")),
-      h("span", { class: "dim" }, gb(f.size)));
+      h("span", { class: "dim num", title: "Length" }, fileLength(f.path)),
+      h("span", { class: "dim num", title: "Size" }, gb(f.size)));
     return h("div", {}, row, ob ? fileDetails(f) : null);
   };
   return h("div", { class: "tbody" },
@@ -1581,6 +1592,23 @@ function titleBody(g) {
       h("a", { class: "dim link", onclick: () => guard(async () => { await api("/api/library/classify", { key: g.key, kind: g.kind === "movie" ? "show" : "movie" }); await loadLibrary(null); renderInbox(); }) },
         g.kind === "movie" ? "This is a show" : "This is a movie"),
       h("a", { class: "dim link", onclick: () => guard(async () => { await api("/api/library/classify", { key: g.key, kind: "ignore" }); await loadLibrary(null); renderInbox(); }) }, "Hide from list")));
+}
+
+const pendingSummaries = new Set();
+/** Read lengths for a title's files in the background, a few at a time, redrawing as they arrive. */
+async function prefetchSummaries(paths) {
+  const todo = paths.filter((p) => !state.inbox.summaries[p] && !pendingSummaries.has(p));
+  todo.forEach((p) => pendingSummaries.add(p));
+  let i = 0;
+  const worker = async () => {
+    while (i < todo.length) {
+      const p = todo[i++];
+      await loadSummary(p);
+      pendingSummaries.delete(p);
+      if (currentTab() === "inbox" && !state.inbox.wizard && document.activeElement?.tagName !== "INPUT") renderInbox();
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
 }
 
 async function loadSummary(path) {
