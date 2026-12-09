@@ -1,6 +1,7 @@
 """What the web UI's buttons actually do. Kept separate from HTTP plumbing."""
 
 import shutil
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -178,7 +179,7 @@ class App:
         p = self.check(path)
         if str(p) != s["inbox"]:
             self.store.save_settings({"inbox": str(p)})
-        return scan.scan_library(p, s["kind_overrides"], s["container_kinds"])
+        return scan.scan_library(p, s["kind_overrides"], s["container_kinds"], s["rip_discs"])
 
     def classify(self, body):
         s = self.store.settings()
@@ -194,6 +195,17 @@ class App:
             for key in body.get("keys") or [body["key"]]:
                 m.pop(key, None) if kind == "auto" else m.__setitem__(key, kind)
             self.store.save_settings({"kind_overrides": m})
+        return self.library()
+
+    def set_rip_disc(self, body):
+        m = dict(self.store.settings()["rip_discs"])
+        path = str(self.check(body["path"]))
+        n = body.get("disc")
+        if n in (None, "", 0):
+            m.pop(path, None)
+        else:
+            m[path] = int(n)
+        self.store.save_settings({"rip_discs": m})
         return self.library()
 
     def organize_preview(self):
@@ -314,8 +326,12 @@ class App:
                     info = probe.media_info(src)
                     plan = plans.get(row["path"]) or tracks.default_plan(
                         info.tracks, s["audio_languages"], s["subtitle_languages"])
+                    job.log(f"  source {fmt(info.duration)}, {src.stat().st_size / 1e9:.2f} GB; keeping: "
+                            + tracks.summary(plan).replace("\n", "; "))
+                    t0 = time.time()
                     tracks.remux(src, plan, dest, title=row["title"], track_list=info.tracks,
                                  progress=lambda f: job.set((n + f) / len(todo)))
+                    job.log(f"  written in {time.time() - t0:.0f}s, {dest.stat().st_size / 1e9:.2f} GB")
                     item["ok"] = True
                     if s["after_success"] == "move":
                         done_dir = src.parent / "_processed"

@@ -77,3 +77,16 @@ class RipOrderTests(unittest.TestCase):
                 "Parks (2022)_179521458506", "Parks (2022)_179522020101", "Parks (2022)_179522179334"])
             self.assertEqual([Path(f.path).parent.name for f in g.candidates()], [f.name for f in g.folders])
             self.assertEqual(g.folders[1].ripped, 1795211154)
+
+
+class DiscNumberTests(unittest.TestCase):
+    def test_typed_disc_numbers_override_rip_order(self):
+        with tempfile.TemporaryDirectory() as t:
+            for n in ("Parks (2022)", "Parks (2022)_179521115452", "Parks (2022)_179521289484"):
+                mk(t, f"Shows/{n}/title_t00.mkv")
+            root = Path(t) / "Shows"
+            late = str(root / "Parks (2022)")                     # ripped first, but really disc 3
+            groups, _ = scan.scan_library_groups(t, rip_discs={late: 3})
+            (g,) = groups
+            self.assertEqual([f.name for f in g.folders][-1], "Parks (2022)")
+            self.assertEqual(g.folders[-1].disc_no, 3)

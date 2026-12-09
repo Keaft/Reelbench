@@ -1362,24 +1362,70 @@ async function pollJobs() {
   pollJobs._t = setTimeout(pollJobs, active || currentTab() === "jobs" ? 1500 : 6000);
 }
 
+const jobCards = new Map();       // job id -> {root, ...parts}; updated in place so nothing flickers or loses its place
+const clock = (sec) => { sec = Math.max(0, Math.round(sec)); const hh = Math.floor(sec / 3600), mm = Math.floor(sec / 60) % 60; return hh ? `${hh}h ${String(mm).padStart(2, "0")}m` : mm ? `${mm}m ${String(sec % 60).padStart(2, "0")}s` : `${sec}s`; };
+
+function makeJobCard(j) {
+  const c = { logLen: -1 };
+  c.title = h("b", {});
+  c.status = h("span", {});
+  c.stage = h("span", { class: "dim" });
+  c.cancel = h("button", { class: "small danger", onclick: () => api("/api/jobs/cancel", { id: j.id }).then(pollJobs) }, "Cancel");
+  c.fill = h("div", {});
+  c.bar = h("div", { class: "bar" }, c.fill);
+  c.timing = h("div", { class: "dim" });
+  c.last = h("div", { class: "dim mono" });
+  c.pre = h("pre", { class: "log" }, "");
+  c.det = h("details", {}, h("summary", {}, "Log"), c.pre);
+  c.det.addEventListener("toggle", () => { c.logLen = -1; if (c.det.open) refreshLog(j.id, c, true); });
+  c.root = h("div", { class: "job" },
+    h("div", { class: "row" }, c.title, c.status, h("span", { class: "spacer" }), c.stage, c.cancel),
+    c.bar, c.timing, c.last, c.det);
+  return c;
+}
+
+async function refreshLog(id, c, force = false) {
+  const d = await api(`/api/job?id=${id}`).catch(() => null);
+  if (!d || (!force && d.log.length === c.logLen)) return;
+  const atEnd = c.pre.scrollHeight - c.pre.scrollTop - c.pre.clientHeight < 30 || c.logLen < 0;
+  c.logLen = d.log.length;
+  c.pre.textContent = d.log.join("\n");
+  if (atEnd) c.pre.scrollTop = c.pre.scrollHeight;       // follow the end unless you scrolled up to read
+}
+
 function renderJobs(jobs) {
   const root = $("#tab-jobs");
-  const open = new Set([...root.querySelectorAll("details[open]")].map((d) => d.dataset.id));
-  root.replaceChildren(h("div", { class: "panel" }, h("h2", {}, "Jobs"),
-    jobs.length ? null : h("p", { class: "dim" }, "Nothing has run yet."),
-    ...jobs.map((j) => {
-      const det = h("details", { "data-id": String(j.id) }, h("summary", {}, "Log"), h("pre", { class: "log" }, "…"));
-      if (open.has(String(j.id))) det.open = true;
-      det.addEventListener("toggle", () => { if (det.open) api(`/api/job?id=${j.id}`).then((d) => { det.lastChild.textContent = d.log.join("\n"); }); });
-      if (det.open) api(`/api/job?id=${j.id}`).then((d) => { det.lastChild.textContent = d.log.join("\n"); });
-      return h("div", { class: "job" },
-        h("div", { class: "row" }, h("b", {}, j.title), h("span", { class: j.status === "failed" ? "bad" : j.status === "done" ? "ok" : "dim" }, j.status),
-          h("span", { class: "spacer" }), j.stage ? h("span", { class: "dim" }, j.stage) : null,
-          ["running", "queued"].includes(j.status) ? h("button", { class: "small danger", onclick: () => api("/api/jobs/cancel", { id: j.id }).then(pollJobs) }, "Cancel") : null),
-        h("div", { class: "bar" + (j.status === "running" && j.progress === null ? " indet" : "") },
-          h("div", { style: `width:${((j.progress ?? 0) * 100).toFixed(1)}%` })),
-        h("div", { class: "dim mono" }, j.last), det);
-    })));
+  let panel = root.firstElementChild;
+  if (!panel?.classList.contains("jobs-panel")) {
+    panel = h("div", { class: "panel jobs-panel" }, h("h2", {}, "Jobs"), h("p", { class: "dim empty-note" }, "Nothing has run yet."));
+    root.replaceChildren(panel);
+    jobCards.clear();
+  }
+  panel.querySelector(".empty-note").classList.toggle("hidden", jobs.length > 0);
+  const ids = new Set(jobs.map((j) => j.id));
+  for (const [id, c] of jobCards) if (!ids.has(id)) { c.root.remove(); jobCards.delete(id); }
+  let prev = panel.querySelector(".empty-note");
+  for (const j of jobs) {
+    let c = jobCards.get(j.id);
+    if (!c) { c = makeJobCard(j); jobCards.set(j.id, c); }
+    if (prev.nextElementSibling !== c.root) prev.after(c.root);       // keeps the DOM node (and any open log) where it is
+    prev = c.root;
+    const active = j.status === "running" || j.status === "queued";
+    c.title.textContent = j.title;
+    c.status.textContent = j.status;
+    c.status.className = j.status === "failed" ? "bad" : j.status === "done" ? "ok" : "dim";
+    c.stage.textContent = j.stage || "";
+    c.cancel.classList.toggle("hidden", !active);
+    c.bar.classList.toggle("indet", j.status === "running" && j.progress === null);
+    c.fill.style.width = `${((j.progress ?? 0) * 100).toFixed(1)}%`;
+    const bits = [];
+    if (j.progress !== null && active) bits.push(`${(j.progress * 100).toFixed(0)}%`);
+    if (j.elapsed) bits.push(`${active ? "running" : "took"} ${clock(j.elapsed)}`);
+    if (j.eta) bits.push(`about ${clock(j.eta)} left`);
+    c.timing.textContent = bits.join(" · ");
+    c.last.textContent = j.last;
+    if (c.det.open && j.log_len !== c.logLen) refreshLog(j.id, c);
+  }
 }
 
 // ================================================================= SETTINGS
@@ -1596,7 +1642,16 @@ function folderRows(g, files, fileRow) {
     if (!mine.length) return;
     const when = fo.ripped ? new Date(fo.ripped * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
       : "first rip (no time stamp)";
-    out.push(h("div", { class: "rip-head", title: fo.path }, `Rip ${n + 1}`, h("span", { class: "dim" }, ` · ${when} · ${fo.name}`)));
+    out.push(h("div", { class: "rip-head row", title: fo.path },
+      h("span", {}, fo.disc_no ? `Disc ${fo.disc_no}` : `Rip ${n + 1}`),
+      h("span", { class: "dim grow" }, ` · ${when} · ${fo.name}`),
+      h("span", { class: "dim" }, "Disc #"),
+      h("input", { type: "number", min: 1, style: "width:56px", value: fo.disc_no || "", placeholder: String(n + 1),
+        title: "Type which disc this really is if the order above is wrong; clear it to go back to rip order",
+        onchange: (e) => guard(async () => {
+          await api("/api/library/disc", { path: fo.path, disc: e.target.value ? Number(e.target.value) : null });
+          await loadLibrary(null); renderInbox();
+        }) })));
     out.push(...mine.map(fileRow));
   });
   return out.length ? out : files.map(fileRow);

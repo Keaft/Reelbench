@@ -62,6 +62,10 @@ def make_handler(app):
     def _classify(b, h):
         return app.classify(b)
 
+    @post("/api/library/disc")
+    def _disc(b, h):
+        return app.set_rip_disc(b)
+
     @get("/api/library/organize/preview")
     def _org_preview(q, h):
         return app.organize_preview()

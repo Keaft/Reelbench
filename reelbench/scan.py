@@ -94,6 +94,8 @@ class RipFolder:
     files: list = field(default_factory=list)
     sidecars: list = field(default_factory=list)
     mtime: float = 0.0
+    disc_no: int = None          # set by the user: which disc this rip is
+
 
     @property
     def ripped(self):
@@ -103,8 +105,16 @@ class RipFolder:
         return int(m.group(1)) if m else None
 
     def to_dict(self):
-        return {"path": self.path, "name": self.name, "mtime": self.mtime, "ripped": self.ripped,
+        return {"path": self.path, "name": self.name, "mtime": self.mtime, "ripped": self.ripped, "disc_no": self.disc_no,
                 "files": [f.to_dict() for f in self.files], "sidecars": self.sidecars}
+
+
+def order_folders(folders):
+    """Folders in disc order: typed disc numbers are used as given; the rest follow the order they were
+    ripped (ARM's start-time stamp) and count 1, 2, 3... in that order."""
+    plain = sorted(folders, key=lambda f: (f.ripped or 0, f.name))
+    eff = {id(f): (f.disc_no or i + 1, f.disc_no is not None) for i, f in enumerate(plain)}
+    return sorted(plain, key=lambda f: eff[id(f)])
 
 
 @dataclass
@@ -131,7 +141,7 @@ class Group:
     def candidates(self):
         """Files that look like source material, in suggested play order."""
         src = [f for f in self.files if f.role in ("rip", "main")]
-        rank = {fo.path: i for i, fo in enumerate(sorted(self.folders, key=lambda f: (f.ripped or 0, f.name)))}
+        rank = {fo.path: i for i, fo in enumerate(order_folders(self.folders))}
         src.sort(key=lambda f: (f.disc is None, f.disc or 0, rank.get(f.folder, 0), f.disc_tag or "",
                                 f.title_index or 0, f.path))
         return src
@@ -314,7 +324,7 @@ def scan_category(cat_path, kind=None, only_loose=False):
 def _finish(g, kind):
     if g.kind == "unknown":
         g.kind = _kind_from_year(g.title) or "unknown"
-    g.folders.sort(key=lambda f: (f.ripped or 0, f.name))      # in the order they were ripped
+    g.folders = order_folders(g.folders)      # the disc numbers you gave, else the order they were ripped
     if len(g.folders) > 1:
         g.hints.append(f"{len(g.folders)} folders: separate discs, or repeat rips of the same disc")
     # same size in two folders is a strong sign of a duplicate rip
@@ -370,7 +380,16 @@ def _count_videos(path, cap=5000):
     return n
 
 
-def scan_library_groups(root, kind_overrides=None, container_kinds=None):
+def apply_rip_discs(groups, rip_discs):
+    """Apply disc numbers the user typed for rip folders ({folder path: number})."""
+    for g in groups:
+        for fo in g.folders:
+            n = (rip_discs or {}).get(fo.path)
+            fo.disc_no = int(n) if n else None
+        g.folders = order_folders(g.folders)
+
+
+def scan_library_groups(root, kind_overrides=None, container_kinds=None, rip_discs=None):
     """-> (groups, meta).  kind_overrides: {group key: movie|show|ignore};
     container_kinds: {folder path: movie|show|mixed|ignore} for folders that aren't named Movies/Shows."""
     root = Path(root)
@@ -409,6 +428,7 @@ def scan_library_groups(root, kind_overrides=None, container_kinds=None):
         containers.append({"path": str(root), "name": root.name or str(root), "kind": ck, "is_root": True,
                            "videos": _count_videos(root)})
 
+    apply_rip_discs(groups, rip_discs)
     out, ignored = [], 0
     for g in groups:
         ko = kind_overrides.get(g.key)
@@ -436,8 +456,8 @@ def library_signature(groups):
     return h.hexdigest()[:12]
 
 
-def scan_library(root, kind_overrides=None, container_kinds=None):
-    groups, meta = scan_library_groups(root, kind_overrides, container_kinds)
+def scan_library(root, kind_overrides=None, container_kinds=None, rip_discs=None):
+    groups, meta = scan_library_groups(root, kind_overrides, container_kinds, rip_discs)
     meta["groups"] = [g.to_dict() for g in groups]
     meta["sig"] = library_signature(groups)
     return meta

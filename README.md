@@ -52,6 +52,7 @@ Choose a folder to **watch** once; Reelbench remembers it, rescans when you open
 - Click a title to open it: edit the name, **Look up…**, then **Open in Movie editor** (or **Open in TV**).
 - Each title lists its disc/episode files. Click the arrow beside a file for its length, size, picture, audio, subtitles and chapters.
 - Extras and earlier edits are tucked behind a link; a filter box narrows long lists.
+- When a title spans several rips (ARM's repeat folders), they are listed in the order ARM started them. If a disc was re-ripped out of order, type the real **Disc #** beside that rip; it is remembered.
 - Several folders for one title (a second attempt, ARM's `_<timestamp>` copies, loose `Disc 1`/`Disc 2` files) become one entry.
 
 If something isn't in a `Movies`/`Shows` folder, a **Sort them…** wizard asks whether each title is a movie or a show
@@ -353,3 +354,9 @@ DVD commentary tracks are often unlabeled. Run `probe` first and use
 | Web UI | — | local browser UI over the same modules: pick cuts, watch progress, approve steps |
 
 Run tests with: `python3 -m unittest discover -s tests -t .`
+
+## Jobs
+
+The Jobs tab updates in place (an open log stays put and follows the end unless you scroll up). Each job shows
+percentage, time taken and an estimate of time left, and the log is time-stamped with the plan, encode speed and size
+every 30 seconds, and the final size and length check.

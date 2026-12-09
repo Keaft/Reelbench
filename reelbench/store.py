@@ -20,6 +20,7 @@ DEFAULT_SETTINGS = {
     "roots": [str(Path.home())],
     "inbox": "",                      # the watched folder (Movies/ and Shows/ rip folders)
     "kind_overrides": {},             # {title key: movie|show|ignore} chosen in the Inbox
+    "rip_discs": {},                  # {rip folder path: disc number} typed in the Inbox
     "container_kinds": {},            # {folder path: movie|show|mixed|ignore} for oddly named folders
     "metadata_source": "auto",        # auto | server | tmdb | omdb
     "server_type": "jellyfin",        # jellyfin | emby

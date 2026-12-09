@@ -163,3 +163,5 @@ label.inline { display: inline-flex; gap: 6px; align-items: center; }
 
 .rip-head { margin: 10px 0 2px; font-weight: 600; font-size: 13px; }
 .rip-head .dim { font-weight: 400; font-size: 12px; }
+
+.job .log { max-height: 340px; overflow: auto; }

@@ -19,14 +19,24 @@ class Job:
         self.stage = ""
         self.lines = []
         self.created = time.time()
+        self.started = None
+        self._last_tick = {}
         self.finished = None
         self.result = None
         self.cancel_event = threading.Event()
 
     def log(self, msg):
+        stamp = time.strftime("%H:%M:%S")
         for line in str(msg).splitlines() or [""]:
-            self.lines.append(line)
-        del self.lines[:-500]
+            self.lines.append(f"{stamp}  {line}" if line.strip() else "")
+        del self.lines[:-1500]
+
+    def log_every(self, key, seconds, msg):
+        """Log at most once per `seconds` for this key (progress chatter)."""
+        now = time.time()
+        if now - self._last_tick.get(key, 0) >= seconds:
+            self._last_tick[key] = now
+            self.log(msg)
 
     def set(self, progress=None, stage=None):
         if progress is not None:
@@ -35,9 +45,15 @@ class Job:
             self.stage = stage
 
     def to_dict(self, with_log=False):
+        now = time.time()
+        elapsed = ((self.finished or now) - self.started) if self.started else 0
+        eta = None
+        if self.status == "running" and self.progress and self.progress > 0.02 and elapsed > 5:
+            eta = elapsed * (1 - self.progress) / self.progress
         d = {"id": self.id, "title": self.title, "status": self.status, "progress": self.progress,
              "stage": self.stage, "created": self.created, "finished": self.finished,
-             "result": self.result, "last": self.lines[-1] if self.lines else ""}
+             "elapsed": elapsed, "eta": eta, "log_len": len(self.lines),
+             "result": self.result, "last": (self.lines[-1] if self.lines else "")[10:] or ""}
         if with_log:
             d["log"] = self.lines
         return d
@@ -72,6 +88,7 @@ class JobQueue:
             if job.status == "cancelled":
                 continue
             job.status = "running"
+            job.started = time.time()
             try:
                 job.result = job.fn(job)
                 job.status = "cancelled" if job.cancel_event.is_set() else "done"

@@ -383,11 +383,23 @@ def execute(rp, keep_work=False, overwrite=False, log=print, progress=None, canc
                                                       for c in cmd), encoding="utf-8")
     total = max(rp.base.out_duration, 0.001)
     errors = []
+    prog = {}
 
     def on_line(line):
-        if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+        k, _, v = line.partition("=")
+        prog[k] = v
+        if k in ("out_time_us", "out_time_ms"):
             try:
-                stage(min(int(line.split("=")[1]) / 1e6 / total, 1.0) * 0.97, "encoding")
+                stage(min(int(v) / 1e6 / total, 1.0) * 0.97, "encoding")
+            except ValueError:
+                pass
+        elif k == "progress" and hasattr(log, "__self__") and hasattr(log.__self__, "log_every"):
+            try:
+                t = int(prog.get("out_time_us") or prog.get("out_time_ms") or 0) / 1e6
+                size = int(prog.get("total_size") or 0) / 1e9
+                log.__self__.log_every("enc", 30,
+                    f"  encoded {fmt(t)} of {fmt(total)} ({t / total * 100:.0f}%) - "
+                    f"{prog.get('speed', '?').strip()} speed, {prog.get('fps', '?')} fps, {size:.2f} GB so far")
             except ValueError:
                 pass
 
@@ -416,6 +428,11 @@ def execute(rp, keep_work=False, overwrite=False, log=print, progress=None, canc
     actual = probe.duration(out)
     diff = actual - rp.base.out_duration
     log(f"Done: {out}")
+    try:
+        src_gb = sum(Path(i.path).stat().st_size for i in rp.base.infos) / 1e9
+        log(f"  size {out.stat().st_size / 1e9:.2f} GB (sources {src_gb:.2f} GB)")
+    except OSError:
+        pass
     log(f"  expected length {fmt(rp.base.out_duration)}, got {fmt(actual)} ({diff:+.3f}s)")
     if abs(diff) > 1.0:
         log("  ! Length is off by more than a second - please spot-check it.")
