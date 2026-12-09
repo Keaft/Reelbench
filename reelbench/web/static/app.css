@@ -160,3 +160,6 @@ label.inline { display: inline-flex; gap: 6px; align-items: center; }
 .opening figure { margin: 0; cursor: pointer; }
 .opening img { width: 100%; display: block; border-radius: 4px; background: #111; min-height: 60px; }
 .opening figcaption { font-size: 11px; color: var(--dim); text-align: center; }
+
+.rip-head { margin: 10px 0 2px; font-weight: 600; font-size: 13px; }
+.rip-head .dim { font-weight: 400; font-size: 12px; }

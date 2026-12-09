@@ -1587,6 +1587,21 @@ function titleRow(g) {
     open ? titleBody(g) : null);
 }
 
+/** When a title spans several rips, label each one in the order it was ripped (ARM stamps the start time). */
+function folderRows(g, files, fileRow) {
+  if (g.folders.length < 2) return files.map(fileRow);
+  const out = [];
+  g.folders.forEach((fo, n) => {
+    const mine = files.filter((f) => f.folder === fo.name);
+    if (!mine.length) return;
+    const when = fo.ripped ? new Date(fo.ripped * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
+      : "first rip (no time stamp)";
+    out.push(h("div", { class: "rip-head", title: fo.path }, `Rip ${n + 1}`, h("span", { class: "dim" }, ` · ${when} · ${fo.name}`)));
+    out.push(...mine.map(fileRow));
+  });
+  return out.length ? out : files.map(fileRow);
+}
+
 const fileLength = (p) => { const s = state.inbox.summaries[p]; return s ? (s.error ? "?" : dur(s.duration)) : "…"; };
 
 function titleBody(g) {
@@ -1624,7 +1639,7 @@ function titleBody(g) {
       g.kind === "show"
         ? h("button", { class: "primary small", onclick: () => guard(() => sendToTv(g)) }, "Open in TV")
         : h("button", { class: "primary small", onclick: () => guard(() => sendToMovie(g)) }, "Open in Movie editor")),
-    ...main.map(fileRow),
+    ...folderRows(g, main, fileRow),
     other.length ? h("a", { class: "dim link", onclick: () => { showAll ? ib.extras.delete(g.key) : ib.extras.add(g.key); renderInbox(); } },
       (showAll ? "Hide" : "Show") + ` extras and earlier edits (${other.length})`) : null,
     ...(showAll ? other.map(fileRow) : []),

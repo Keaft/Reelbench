@@ -95,8 +95,15 @@ class RipFolder:
     sidecars: list = field(default_factory=list)
     mtime: float = 0.0
 
+    @property
+    def ripped(self):
+        """ARM appends the job's start time (epoch seconds + 2-3 digits) to repeat folders: when this rip began.
+        The first rip of a name has no suffix, so it is None (and counts as the earliest)."""
+        m = re.search(r"[_ ](\d{10})\d{0,3}$", self.name)
+        return int(m.group(1)) if m else None
+
     def to_dict(self):
-        return {"path": self.path, "name": self.name, "mtime": self.mtime,
+        return {"path": self.path, "name": self.name, "mtime": self.mtime, "ripped": self.ripped,
                 "files": [f.to_dict() for f in self.files], "sidecars": self.sidecars}
 
 
@@ -124,7 +131,9 @@ class Group:
     def candidates(self):
         """Files that look like source material, in suggested play order."""
         src = [f for f in self.files if f.role in ("rip", "main")]
-        src.sort(key=lambda f: (f.disc is None, f.disc or 0, f.folder, f.disc_tag or "", f.title_index or 0, f.path))
+        rank = {fo.path: i for i, fo in enumerate(sorted(self.folders, key=lambda f: (f.ripped or 0, f.name)))}
+        src.sort(key=lambda f: (f.disc is None, f.disc or 0, rank.get(f.folder, 0), f.disc_tag or "",
+                                f.title_index or 0, f.path))
         return src
 
     def to_dict(self):
@@ -305,6 +314,7 @@ def scan_category(cat_path, kind=None, only_loose=False):
 def _finish(g, kind):
     if g.kind == "unknown":
         g.kind = _kind_from_year(g.title) or "unknown"
+    g.folders.sort(key=lambda f: (f.ripped or 0, f.name))      # in the order they were ripped
     if len(g.folders) > 1:
         g.hints.append(f"{len(g.folders)} folders: separate discs, or repeat rips of the same disc")
     # same size in two folders is a strong sign of a duplicate rip
