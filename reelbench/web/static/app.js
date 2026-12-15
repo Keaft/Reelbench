@@ -1128,6 +1128,10 @@ function renderMovie() {
           h("button", { class: "small", disabled: k === 0, onclick: () => { [mv.inputs[k - 1], mv.inputs[k]] = [mv.inputs[k], mv.inputs[k - 1]]; movieChanged(true); } }, "↑"),
           h("button", { class: "small", onclick: () => { mv.inputs.splice(k, 1); movieChanged(true); } }, "✕")))))
       : h("p", { class: "dim" }, "Add the raw MakeMKV rip(s) in disc order. For 'render' start from the untouched rip; for lossless cleanup an already-encoded file is fine."),
+    mv.inputs.length && mv.mode === "render" && mv.inputs.every((f) => f.looks_encoded) ? h("div", { class: "problems", style: "margin-top:8px" },
+      h("div", {}, `These look already encoded (${mv.inputs[0].video_codec}, about ${mv.inputs[0].mbps} Mbit/s). Encoding them again takes a long time and costs a little quality.`),
+      h("button", { class: "small", style: "margin-top:6px", onclick: () => { mv.mode = "lossless"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } },
+        "Keep the video as is (no re-encode)")) : null,
     h("div", { class: "row", style: "margin-top:8px" },
       h("span", {}, "Title"), h("input", { type: "text", value: mv.title, class: "grow", onchange: (e) => { mv.title = e.target.value; movieChanged(); } }),
       h("span", {}, "Year"), h("input", { type: "text", value: mv.year, style: "width:70px", onchange: (e) => { mv.year = e.target.value; movieChanged(); } }),
@@ -1158,8 +1162,8 @@ function renderMovie() {
     h("div", { class: "form-grid" },
       h("span", {}, "Mode"),
       h("div", { class: "row" },
-        h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "render", onchange: () => { mv.mode = "render"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } }), "Re-encode, frame-exact cuts (HandBrake preset)"),
-        h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "lossless", onchange: () => { mv.mode = "lossless"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } }), "Lossless, cuts snap to keyframes")),
+        h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "render", onchange: () => { mv.mode = "render"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } }), "Re-encode with a HandBrake preset (frame-exact cuts)"),
+        h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "lossless", onchange: () => { mv.mode = "lossless"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } }), "Keep the video as is, no re-encode (tracks, names, chapters, cuts at keyframes)")),
       h("span", {}, "Picture shape"), shapeControls(mv),
       mv.mode === "render" ? [
         h("span", {}, "Preset"), presetSel,
@@ -1578,6 +1582,7 @@ async function sendToMovie(g) {
   const nm = inboxName(g);
   mv.title = nm.title; mv.year = nm.year;
   for (const p of paths) mv.inputs.push(await api(`/api/probe?${qs({ path: p })}`));
+  if (mv.inputs.length && mv.inputs.every((f) => f.looks_encoded)) mv.mode = "lossless";
   state.movie = mv;
   showTab("movie");
 }

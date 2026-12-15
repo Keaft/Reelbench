@@ -153,6 +153,19 @@ class App:
             raise FileNotFoundError(f"{p.name} no longer exists. Remove it from the list.")
         return self._info(str(p), p.stat().st_mtime)
 
+    @staticmethod
+    def _encoded_hint(info):
+        """Does this look like something that was already encoded (ARM/HandBrake output) rather than a raw rip?
+        Raw MakeMKV rips are MPEG-2/VC-1 or very high bitrate; encoded files are lean H.264/HEVC."""
+        v = next((t for t in info.tracks if t.type == "video"), None)
+        if not v or not v.width or not info.duration:
+            return {"looks_encoded": False, "mbps": 0}
+        mbps = info.path.stat().st_size * 8 / info.duration / 1e6
+        bpp = mbps * 1e6 / (v.width * v.height * 24)
+        codec = (v.codec or "").lower()
+        modern = any(c in codec for c in ("avc", "h.264", "h264", "hevc", "h.265", "h265", "av1", "vp9"))
+        return {"looks_encoded": bool(modern and bpp < 0.22), "mbps": round(mbps, 1), "video_codec": v.codec}
+
     def probe(self, path):
         info = self.info(path)
         s = self.store.settings()
@@ -162,6 +175,7 @@ class App:
             "size": info.path.stat().st_size,
             "chapters": [{"time": c.time, "title": c.title} for c in info.chapters],
             "plan": plan, "signature": tracks.layout_signature(plan),
+            **self._encoded_hint(info),
             "video": next(({"width": t.width, "height": t.height,
                             "display_width": t.display_width or t.width,
                             "display_height": t.display_height or t.height}
