@@ -360,3 +360,9 @@ Run tests with: `python3 -m unittest discover -s tests -t .`
 The Jobs tab updates in place (an open log stays put and follows the end unless you scroll up). Each job shows
 percentage, time taken and an estimate of time left, and the log is time-stamped with the plan, encode speed and size
 every 30 seconds, and the final size and length check.
+
+## Movie editor: sections, listening, and the re-rip notice
+
+- The Movie tab keeps the basics in view (source, preview and cuts, what should happen to the video) and puts the rest in sections you open when you need them: **Picture: shape and black bars** and **Tracks**. Each section's header summarises what is set. Picture opens by itself when black bars are found.
+- **Listen while you preview.** In the track list, click 🔈 hear on an audio track to add it to the preview, and again to drop it. Several can play together. Tracks you don't want, untick under Keep. The same works in the TV tab.
+- **Re-rip notice.** If a file was already encoded once and has black bars built in (a 4:3 picture inside a 16:9 frame, fake widescreen), taking them off means a second lossy encode. Reelbench says so and suggests re-ripping the disc untouched. You can still re-encode anyway, or keep the bars and just clean up tracks and chapters.

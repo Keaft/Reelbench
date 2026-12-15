@@ -133,9 +133,21 @@ def frame_times(path, t, before=2.0, after=2.0):
     return sorted(x for x in times if start - 0.001 <= x <= t + after + 0.001)
 
 
+def _audio_list(audio):
+    """'0', '0,2', 'none' or an int -> list of audio stream ordinals ([] = silent)."""
+    if isinstance(audio, int):
+        return [audio]
+    a = str(audio or "").strip().lower()
+    if a in ("", "none"):
+        return []
+    return sorted({int(x) for x in a.split(",") if x.strip().isdigit()})
+
+
 def clip(path, t, duration=8.0, audio_index=0):
-    """Path of a cached browser-playable MP4 (H.264 + AAC stereo) starting at t."""
-    k = _key(path, "clip", round(t, 2), duration, audio_index)
+    """Path of a cached browser-playable MP4 (H.264 + AAC stereo) starting at t.
+    `audio_index` may be one audio track number, several ('0,2': mixed together) or 'none'."""
+    ords = _audio_list(audio_index)
+    k = _key(path, "clip", round(t, 2), duration, ords)
     out = cache_dir() / "clips" / f"{k}.mp4"
     if out.exists():
         return out
@@ -146,13 +158,21 @@ def clip(path, t, duration=8.0, audio_index=0):
             vi = video_info(path)
             rel = max(0.0, t - vi["start"])
             deint = "yadif=mode=send_frame," if video_info(path)["interlaced"] else ""   # cheaper than bwdif
+            if not ords:
+                aargs = ["-an"]
+            elif len(ords) == 1:
+                aargs = ["-map", f"0:a:{ords[0]}?", "-c:a", "aac", "-ac", "2", "-b:a", "96k"]
+            else:                      # several tracks heard together, each folded down to stereo first
+                legs = "".join(f"[0:a:{o}]aformat=channel_layouts=stereo[a{n}];" for n, o in enumerate(ords))
+                mix = "".join(f"[a{n}]" for n in range(len(ords)))
+                aargs = ["-filter_complex", f"{legs}{mix}amix=inputs={len(ords)}:normalize=0,alimiter[am]",
+                         "-map", "[am]", "-c:a", "aac", "-b:a", "96k"]
             with _clip_slots:
                 tools.run([tools.require("ffmpeg"), "-v", "error", "-y", "-ss", f"{rel:.3f}",
                            "-i", str(path), "-t", f"{duration:.2f}", "-sn", "-dn",
-                           "-map", "0:v:0", "-map", f"0:a:{audio_index}?",
+                           "-map", "0:v:0", *aargs,
                            "-vf", f"{deint}scale=-2:'min(432,ih)'",
                            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
-                           "-c:a", "aac", "-ac", "2", "-b:a", "96k", "-movflags", "+faststart",
-                           str(tmp)])
+                           "-movflags", "+faststart", str(tmp)])
             tmp.replace(out)
     return out

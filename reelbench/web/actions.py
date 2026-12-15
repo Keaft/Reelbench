@@ -19,6 +19,7 @@ class Forbidden(Exception):
 
 class App:
     def __init__(self, store, jobs, lookup, tmdb_fetch=None, meta_fetch=None):
+        self._bars_cache = {}
         self.store = store
         self.jobs = jobs
         self.lookup = lookup
@@ -464,6 +465,27 @@ class App:
         if mode == "custom":
             return "custom"
         return mode
+
+    def bars(self, path):
+        """Are there black bars baked into the picture (letterbox, or a 4:3 picture inside a 16:9 frame)?"""
+        info = self.info(path)
+        v = next((t for t in info.tracks if t.type == "video"), None)
+        if not v or not v.width:
+            return {"bars": False}
+        key = (str(info.path), info.path.stat().st_mtime)
+        if key in self._bars_cache:
+            return self._bars_cache[key]
+        box = crop_mod.detect(info.path, info.duration, v.width, v.height)
+        res = {"bars": False, "width": v.width, "height": v.height}
+        if box:
+            w, h, x, y = box
+            lost = 1 - (w * h) / (v.width * v.height)
+            res.update({"crop": [w, h, x, y], "lost_pct": round(lost * 100),
+                        "top": y, "bottom": v.height - h - y, "left": x, "right": v.width - w - x,
+                        "bars": lost >= 0.04,
+                        "picture_shape": round(w / h, 2)})
+        self._bars_cache[key] = res
+        return res
 
     def movie_plan(self, data):
         job = self._movie_job(data)

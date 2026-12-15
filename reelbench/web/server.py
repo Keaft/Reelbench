@@ -74,6 +74,10 @@ def make_handler(app):
     def _org_apply(b, h):
         return app.organize_apply()
 
+    @get("/api/movie/bars")
+    def _bars(q, h):
+        return app.bars(q["path"])
+
     @get("/api/media/summary")
     def _summary(q, h):
         return app.media_summary(q["path"])
@@ -104,7 +108,7 @@ def make_handler(app):
     @get("/api/clip")
     def _clip(q, h):
         p = app.check(q["path"])
-        out = frames.clip(p, float(q["t"]), float(q.get("dur", 8)), int(q.get("audio", 0)))
+        out = frames.clip(p, float(q["t"]), float(q.get("dur", 8)), q.get("audio", "0"))
         h.send_file(out, "video/mp4")
 
     @get("/api/tv/search")

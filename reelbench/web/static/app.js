@@ -166,6 +166,7 @@ class Scrubber {
     this.playing = false;
     this.playToken = 0;
     this.muted = !!opts.muted;
+    this.listen = new Set(opts.listen || [0]);       // which audio tracks (by order in the file) you hear
     this.skipCuts = opts.skipCuts !== false;       // play over cut sections unless turned off
     this.shownTok = 0;
     this.loadThumb = latestLoader((w) => { if (w.meta >= this.shownTok) this.img.src = w.url; });
@@ -445,6 +446,15 @@ class Scrubber {
   // plays. The timeline playhead follows the video, so it is the progress bar.
   toggle() { this.playing ? this.stopPlay() : this.startPlay(); }
 
+  /** Hear this audio track as well / stop hearing it. Several can play together. */
+  toggleListen(ord) {
+    if (this.listen.has(ord)) this.listen.delete(ord); else this.listen.add(ord);
+    this.opts.onListen?.([...this.listen]);
+    this.next = null;
+    if (this.playing) this.go(this.t);          // restart right here with the new mix (clips are cached after the first time)
+    else this.busy.textContent = this.listen.size ? "" : "no audio selected";
+  }
+
   setMuted(m) {
     this.muted = m;
     for (const v of this.vids) v.muted = m;
@@ -464,7 +474,8 @@ class Scrubber {
       v.oncanplay = () => done(true);
       v.onerror = () => done(false);
       v.muted = this.muted;
-      v.src = `/api/clip?${qs({ path: this.sources[seg.i].path, t: seg.local.toFixed(2), dur: seg.dur.toFixed(2) })}`;
+      v.src = `/api/clip?${qs({ path: this.sources[seg.i].path, t: seg.local.toFixed(2), dur: seg.dur.toFixed(2),
+        audio: [...this.listen].sort((a, b) => a - b).join(",") || "none" })}`;
       v.load();
     });
   }
@@ -599,8 +610,9 @@ class Scrubber {
 }
 
 // ---------------------------------------------------------------- track editor
-function trackEditor(plan, { onChange, defaults } = {}) {
+function trackEditor(plan, { onChange, defaults, listen } = {}) {
   const wrap = h("div");
+  const audioOrd = new Map(plan.tracks.filter((t) => t.type === "audio").sort((a, b) => a.id - b.id).map((t, n) => [t.id, n]));
   const changed = () => { render(); onChange?.(plan); };
   function render() {
     const rows = plan.tracks.map((t) => {
@@ -613,6 +625,10 @@ function trackEditor(plan, { onChange, defaults } = {}) {
       };
       return h("tr", { class: t.keep ? "" : "off" },
         h("td", { class: "narrow" }, h("input", { type: "checkbox", checked: t.keep, onchange: set("keep") })),
+        listen ? h("td", { class: "narrow" }, t.type === "audio" ? h("button", {
+          class: "small" + (listen.has(audioOrd.get(t.id)) ? " on" : ""),
+          title: "Hear this track in the preview (click more than one to hear them together)",
+          onclick: () => { listen.toggle(audioOrd.get(t.id)); render(); } }, listen.has(audioOrd.get(t.id)) ? "🔊 on" : "🔈 hear") : "") : null,
         h("td", { class: "narrow" }, { video: "🎞 Video", audio: "🔊 Audio", subtitles: "💬 Subs" }[t.type] || t.type),
         h("td", { class: "narrow" }, t.codec),
         h("td", { style: "width:70px" }, h("input", { type: "text", value: t.language || "", onchange: set("language") })),
@@ -624,7 +640,7 @@ function trackEditor(plan, { onChange, defaults } = {}) {
     });
     wrap.replaceChildren(
       h("table", { class: "grid" },
-        h("tr", {}, ...["Keep", "Type", "Codec", "Lang", "Name", "Default", "Forced", "Properties", "ID"].map((x) => h("th", {}, x))),
+        h("tr", {}, ...["Keep", ...(listen ? ["Listen"] : []), "Type", "Codec", "Lang", "Name", "Default", "Forced", "Properties", "ID"].map((x) => h("th", {}, x))),
         ...rows),
       h("div", { class: "row", style: "margin-top:8px" },
         h("label", { class: "inline" }, h("input", { type: "checkbox", checked: plan.chapters !== false, onchange: (e) => { plan.chapters = e.target.checked; changed(); } }), "Keep chapters"),
@@ -870,6 +886,7 @@ function renderTv() {
     tv.scrubber = new Scrubber([{ path: selFile.path, duration: selFile.duration }], {
       chapters: () => selFile.chapters || [],
       start: Math.min(selFile.duration * 0.25, 120),
+      listen: tv.listen, onListen: (l) => { tv.listen = l; },
     });
     scrubHost.append(tv.scrubber.el, openingStrip(selFile, tv.scrubber));
   }
@@ -962,13 +979,15 @@ function episodeList() {
       })]));
 }
 
+const listenApi = (get) => ({ has: (o) => !!get()?.listen.has(o), toggle: (o) => get()?.toggleListen(o) });
+
 function tvTrackEditor(f) {
   const tv = state.tv;
   if (!tv.plans[f.path]) tv.plans[f.path] = clone(f.plan);
   const plan = tv.plans[f.path];
   const same = tv.files.filter((o) => o !== f && JSON.stringify(o.signature) === JSON.stringify(f.signature));
   return h("div", {},
-    trackEditor(plan, { defaults: f.plan, onChange: () => { tv.preview = null; autosave("tv"); } }),
+    trackEditor(plan, { defaults: f.plan, listen: listenApi(() => state.tv.scrubber), onChange: () => { tv.preview = null; autosave("tv"); } }),
     h("div", { class: "row", style: "margin-top:8px" },
       h("button", {
         disabled: !same.length, onclick: () => {
@@ -1110,13 +1129,53 @@ function historyBox() {
 }
 
 // ================================================================= MOVIE
+/** A section that opens and closes; its summary line tells you what is set without opening it. */
+function fold(ui, key, title, summary, body, { open = false, badge = null } = {}) {
+  const d = h("details", { class: "panel fold" },
+    h("summary", {}, h("span", { class: "fold-title" }, title), badge ? h("span", { class: "badge warn" }, badge) : null,
+      h("span", { class: "dim fold-sum" }, summary)),
+    h("div", { class: "fold-body" }, body));
+  d.open = key in ui.open ? ui.open[key] : open;
+  d.addEventListener("toggle", () => { ui.open[key] = d.open; });
+  return d;
+}
+
+/** If the file was encoded already and has black bars baked in, fixing that means a second encode: say so. */
+function reripNotice(mv) {
+  const b = mv.bars;
+  if (!mv.inputs.length || !mv.inputs.every((f) => f.looks_encoded) || !b?.bars || mv.ackReencode) return null;
+  const f = mv.inputs[0];
+  const where = b.left + b.right > b.top + b.bottom
+    ? `bars at the sides (the picture is about ${b.picture_shape}:1 inside a ${shapeName(b.width / b.height)} frame)`
+    : `bars at the top and bottom (the picture is about ${b.picture_shape}:1)`;
+  return h("div", { class: "panel notice rerip" },
+    h("h2", {}, "This file already has black bars built in"),
+    h("p", {}, `It was encoded once already (${f.video_codec}, about ${f.mbps} Mbit/s) and about ${b.lost_pct}% of the frame is black: ${where}.`),
+    h("p", {}, "Taking the bars off or fixing the shape means encoding a second time, which loses quality. For the best result, re-rip the disc untouched (no ARM transcode) and process that raw file here."),
+    h("div", { class: "row" },
+      h("button", { class: "primary", onclick: () => { mv.rerip = true; autosave("movie"); toast("Marked for re-rip. Nothing else will be changed."); renderMovie(); } },
+        mv.rerip ? "Marked: I'll re-rip it" : "I'll re-rip it"),
+      h("button", { onclick: () => { mv.ackReencode = true; mv.mode = "render"; mv.crop = "auto"; mv.track_plan = null; mv._draft = null; mv.audio_outputs = null; movieChanged(true); } },
+        "Re-encode this file anyway (crop the bars)"),
+      h("button", { onclick: () => { mv.ackReencode = true; renderMovie(); } }, "Keep the bars, just clean up")));
+}
+
+function fetchBars(mv) {
+  const path = mv.inputs[0]?.path;
+  if (mv.barsFor !== path) { mv.bars = undefined; mv.barsFor = path; mv.ackReencode = false; }
+  if (mv.bars !== undefined || !path || !mv.inputs.every((f) => f.looks_encoded)) return;
+  mv.bars = null;                                  // looking
+  api(`/api/movie/bars?${qs({ path })}`).then((b) => { if (mv.barsFor === path) { mv.bars = b; if (currentTab() === "movie") renderMovie(); } })
+    .catch(() => { mv.bars = { bars: false }; });
+}
+
 function renderMovie() {
   const mv = state.movie;
   const root = $("#tab-movie");
   const scrubHost = h("div");
 
   const srcPanel = h("div", { class: "panel" },
-    h("h2", {}, h("span", { class: "step" }, "1"), "Source discs",
+    h("h2", {}, "Source",
       h("span", { class: "spacer" }),
       h("button", { class: "small", onclick: () => guard(addMovieFiles) }, "Add disc file(s)…")),
     mv.inputs.length ? h("table", { class: "grid" },
@@ -1130,7 +1189,7 @@ function renderMovie() {
       : h("p", { class: "dim" }, "Add the raw MakeMKV rip(s) in disc order. For 'render' start from the untouched rip; for lossless cleanup an already-encoded file is fine."),
     mv.inputs.length && mv.mode === "render" && mv.inputs.every((f) => f.looks_encoded) ? h("div", { class: "problems", style: "margin-top:8px" },
       h("div", {}, `These look already encoded (${mv.inputs[0].video_codec}, about ${mv.inputs[0].mbps} Mbit/s). Encoding them again takes a long time and costs a little quality.`),
-      h("button", { class: "small", style: "margin-top:6px", onclick: () => { mv.mode = "lossless"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } },
+      h("button", { class: "small", style: "margin-top:6px", onclick: () => { mv.mode = "lossless"; mv.track_plan = null; mv._draft = null; mv.audio_outputs = null; movieChanged(true); } },
         "Keep the video as is (no re-encode)")) : null,
     h("div", { class: "row", style: "margin-top:8px" },
       h("span", {}, "Title"), h("input", { type: "text", value: mv.title, class: "grow", onchange: (e) => { mv.title = e.target.value; movieChanged(); } }),
@@ -1138,7 +1197,7 @@ function renderMovie() {
       h("button", { class: "small", onclick: () => guard(tmdbLookup) }, "Look up name…")));
 
   const cutPanel = h("div", { class: "panel" },
-    h("h2", {}, h("span", { class: "step" }, "2"), "Cuts",
+    h("h2", {}, "Preview and cuts",
       h("span", { class: "dim" }, "red = removed · yellow ticks = chapters · dashed = next disc")),
     mv.inputs.length ? scrubHost : h("p", { class: "dim" }, "Add a disc first."),
     mv.cuts.length ? h("table", { class: "grid", style: "margin-top:10px" },
@@ -1157,36 +1216,52 @@ function renderMovie() {
     h("option", { value: "" }, "Auto (SD/HD preset from Settings)"));
   api("/api/presets").then((ps) => ps.forEach((p) => presetSel.append(h("option", { value: p.path, selected: mv.preset === p.path, title: p.describe }, p.name))));
 
+  mv.ui ||= { open: {} };
+  fetchBars(mv);
   const outPanel = h("div", { class: "panel" },
-    h("h2", {}, h("span", { class: "step" }, "3"), "Output"),
+    h("h2", {}, "What should happen to the video?"),
     h("div", { class: "form-grid" },
       h("span", {}, "Mode"),
       h("div", { class: "row" },
-        h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "render", onchange: () => { mv.mode = "render"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } }), "Re-encode with a HandBrake preset (frame-exact cuts)"),
-        h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "lossless", onchange: () => { mv.mode = "lossless"; mv.track_plan = null; mv.audio_outputs = null; movieChanged(true); } }), "Keep the video as is, no re-encode (tracks, names, chapters, cuts at keyframes)")),
-      h("span", {}, "Picture shape"), shapeControls(mv),
+        h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "render", onchange: () => { mv.mode = "render"; mv.track_plan = null; mv._draft = null; mv.audio_outputs = null; movieChanged(true); } }), "Re-encode with a HandBrake preset (frame-exact cuts)"),
+        h("label", { class: "inline" }, h("input", { type: "radio", name: "mode", checked: mv.mode === "lossless", onchange: () => { mv.mode = "lossless"; mv.track_plan = null; mv._draft = null; mv.audio_outputs = null; movieChanged(true); } }), "Keep the video as is, no re-encode (tracks, names, chapters, cuts at keyframes)")),
       mv.mode === "render" ? [
         h("span", {}, "Preset"), presetSel,
-        h("span", {}, "Crop black bars"),
-        h("select", { onchange: (e) => { mv.crop = e.target.value; movieChanged(); } },
-          ...[["preset", "As the preset says"], ["auto", "Detect automatically"], ["none", "Don't crop"]].map(([v, t]) => h("option", { value: v, selected: mv.crop === v }, t))),
         h("span", {}, "Speed"),
         h("select", { onchange: (e) => { mv.speed = e.target.value; movieChanged(); } },
           ...[["", "As the preset says"], ["ultrafast", "ultrafast (quick test)"], ["medium", "medium"], ["slow", "slow"], ["slower", "slower"]].map(([v, t]) => h("option", { value: v, selected: mv.speed === v }, t))),
       ] : []));
 
-  const trackPanel = h("div", { class: "panel" },
-    h("h2", {}, h("span", { class: "step" }, "4"), "Tracks"),
-    mv.plan ? movieTrackEditors() : h("p", { class: "dim" }, "Press 'Check plan' to see the tracks."));
+  const shapeSum = `${mv.aspect ? "shown as " + mv.aspect : "shape as in the source"}${mv.mode === "render" ? ", crop: " + ({ preset: "as the preset says", auto: "detect", none: "none" }[mv.crop] || mv.crop) : ""}`;
+  const picturePanel = fold(mv.ui, "picture", "Picture: shape and black bars", shapeSum,
+    h("div", { class: "form-grid" },
+      h("span", {}, "Picture shape"), shapeControls(mv),
+      mv.mode === "render" ? [
+        h("span", {}, "Crop black bars"),
+        h("select", { onchange: (e) => { mv.crop = e.target.value; movieChanged(); } },
+          ...[["preset", "As the preset says"], ["auto", "Detect automatically"], ["none", "Don't crop"]].map(([v, t]) => h("option", { value: v, selected: mv.crop === v }, t)))]
+        : [h("span", {}, "Crop black bars"), h("span", { class: "dim" }, "Cropping needs a re-encode. Switch the choice above to re-encode if you want it.")]),
+    { open: !!mv.aspect || (mv.bars?.bars && !mv.ackReencode), badge: mv.bars?.bars ? "black bars found" : null });
+
+  const draft = () => mv._draft ||= clone(mv.inputs[0].plan);
+  const keptAudio = (mv.track_plan || mv.inputs[0]?.plan)?.tracks?.filter((t) => t.keep && t.type === "audio").length ?? 0;
+  const keptSubs = (mv.track_plan || mv.inputs[0]?.plan)?.tracks?.filter((t) => t.keep && t.type === "subtitles").length ?? 0;
+  const trackPanel = fold(mv.ui, "tracks", "Tracks: listen and choose what to keep", mv.inputs.length ? `${keptAudio} audio, ${keptSubs} subtitle track${keptSubs === 1 ? "" : "s"} kept` : "", h("div", {},
+    !mv.inputs.length ? h("p", { class: "dim" }, "Add a source file to see its tracks.")
+      : mv.plan ? movieTrackEditors()
+      : h("div", {}, h("p", { class: "dim", style: "font-size:12px" }, "Press play on the preview, then use 🔈 hear to listen to each audio track and untick the ones you don't want."),
+          trackEditor(mv.track_plan || draft(), { defaults: mv.inputs[0].plan, listen: listenApi(() => state.movie.scrubber),
+            onChange: (p) => { mv.track_plan = p; mv.defaultTrackPlan ||= clone(mv.inputs[0].plan); autosave("movie"); } }))), { open: true });
 
   const planPanel = h("div", { class: "panel" },
-    h("h2", {}, h("span", { class: "step" }, "5"), "Plan & start"),
+    h("h2", {}, "Plan and start"),
     h("div", { class: "row" },
       h("button", { disabled: !mv.inputs.length, onclick: () => guard(planMovie) }, "Check plan"),
       h("button", { class: "primary", disabled: !mv.plan, onclick: () => guard(runMovie) }, mv.mode === "render" ? "Start encode" : "Start remux")),
     mv.plan ? planView(mv.plan) : null);
 
-  root.replaceChildren(h("div", { class: "cols" }, h("div", {}, srcPanel, cutPanel), h("div", {}, outPanel, trackPanel, planPanel)));
+  root.replaceChildren(reripNotice(mv) || document.createComment(""),
+    h("div", { class: "cols" }, h("div", {}, srcPanel, cutPanel), h("div", {}, outPanel, picturePanel, trackPanel, planPanel)));
 
   if (mv.inputs.length) {
     const prev = mv.scrubber?.t;
@@ -1197,6 +1272,7 @@ function renderMovie() {
       shape: movieShape,
       muted,
       skipCuts: mv.scrubber ? mv.scrubber.skipCuts : true,
+      listen: mv.listen, onListen: (l) => { mv.listen = l; },
       start: prev,
       cuts: () => mv.cuts,
       chapters: () => mv.plan?.chapters_in || joinedChapters(),
@@ -1335,7 +1411,7 @@ async function planMovie() {
 function movieTrackEditors() {
   const mv = state.movie;
   const replan = () => { mv.plan = Object.assign(mv.plan, { stale: true }); autosave("movie"); };
-  const parts = [trackEditor(mv.track_plan, { defaults: mv.defaultTrackPlan, onChange: replan })];
+  const parts = [trackEditor(mv.track_plan, { defaults: mv.defaultTrackPlan, onChange: replan, listen: listenApi(() => state.movie.scrubber) })];
   if (mv.mode === "render") {
     parts.unshift(h("p", { class: "dim", style: "font-size:12px" },
       "Source tracks from the rip. A kept audio track is the source for the encoded audio below."));

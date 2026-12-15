@@ -165,3 +165,15 @@ label.inline { display: inline-flex; gap: 6px; align-items: center; }
 .rip-head .dim { font-weight: 400; font-size: 12px; }
 
 .job .log { max-height: 340px; overflow: auto; }
+
+.small.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+details.fold > summary { cursor: pointer; display: flex; gap: 12px; align-items: baseline; list-style: none; }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::before { content: "▸"; color: var(--dim); }
+details.fold[open] > summary::before { content: "▾"; }
+.fold-title { font-weight: 600; font-size: 15px; }
+.fold-sum { font-size: 12px; }
+.fold-body { margin-top: 10px; }
+.badge.warn { background: #6b4a00; color: #ffd27a; }
+.rerip { margin-bottom: 12px; }
